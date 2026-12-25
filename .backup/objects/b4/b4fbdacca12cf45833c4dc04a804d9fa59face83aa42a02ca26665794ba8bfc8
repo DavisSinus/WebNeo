@@ -1,0 +1,310 @@
+# WebNeo · 移动端网页开发 WebApp
+
+> 在手机 / 平板 / 桌面的浏览器里，写代码、看效果、拖拖点点改样式、让 AI 帮你改页面，最后直接一键打包成可安装的 **Android APK**，或可添加到主屏幕的 **PWA WebApp**。同时提供 WebNeo 本体的 Android APK 壳，可直接安装使用。
+
+WebNeo 是一个**纯前端、零构建、可离线**的网页开发 IDE（PWA）。它把**本地部署的 Monaco Editor**、**Material Design 3 组件（@material/web）**、**实时预览**、**可视化编辑**、**JavaScript 插件系统**、**内置 AI Agent** 和 **APK / WebApp 打包器**装进了一个移动端优先的界面里。
+
+---
+
+## 🆕 Beta2 更新（v1.6.0-beta2）
+- **LSP（HTML / CSS / JavaScript）**：直接复用本地 Monaco 自带的 VS Code 语言服务（`vscode-html-languageservice`、`vscode-css-languageservice`、TypeScript 5.4、`vscode-json-languageservice`），worker 全是本地文件，**完全离线**。HTML 有标签/属性补全、悬停、格式化、`<style>/<script>` 内嵌诊断；CSS 有属性与取值补全、颜色提示、语法/lint 诊断、格式化；JS 有基于类型语义的补全（`el.` 出 DOM 成员）、悬停签名、语义诊断（拼写、类型不匹配）、格式化。按文件类型**懒加载**：HTML/CSS/JSON 立刻起，5MB 的 TS 编译器等空闲时段再起，手机首屏不受影响。
+- **问题清单**：标签条右侧出现「错误/警告」计数徽标（没有问题时自动隐藏），点开是整项目的问题列表（错误码、文件:行:列），点一条直接跳到对应位置；桌面工具条、手机「更多」菜单、命令面板也都能进。
+- **插件 API 新增 LSP 对接层 `ctx.lsp.interface`**（CTX 平级别名 `ctx.lsp.*`）：
+  - 读：`languages() / activeModes() / status() / capabilities() / problems(path?) / onProblems(fn) / ensure(lang|path) / format(path?) / providers()`；
+  - 写：`registerProvider(lang, { id, triggerCharacters, provideCompletionItems, provideHover, provideDiagnostics })`，给 HTML / CSS / JavaScript / TypeScript / JSON 挂插件自己的补全、悬停、诊断，与内置语言服务并行，随插件停用自动卸载；`unregisterProvider(lang, id)` 可手动撤。
+  - 约束：语言白名单；同语言 provider id 去重；回调异常隔离；悬停/补全说明强制纯文本 markdown（`isTrusted:false`）；诊断 `source` 标为 `plugin:<id>`、在问题清单里用 `esc` 转义渲染；`hooks.on('lspProblems', snapshot)` 可订阅诊断汇总。
+  - 新增内置画廊插件「LSP 扩展示例」（`lsp-extras`）：CSS 变量悬停、`<img>` 缺 alt 警告、`console.log` 提醒、`console` 悬停。
+  - 新文件（`updateFile/createFile`）也会即时建后台模型并跑诊断，JSON 文件同样纳入问题清单。
+- 打开工程时会给所有 HTML/CSS/JS/JSON 建好后台模型，所以**没打开的文件报错也会出现在计数里**；非活动文件的内容改动同样会同步给语言服务。
+
+- **平板端改走手机端 UI**：媒体查询从 `max-width:899px` 扩展为 `(max-width:899px), (pointer:coarse) and (max-width:1366px)`，桌面专属规则补上 `pointer:fine` 限定，JS 统一走 `isCompactLayout()`。于是 768–1366px 的触摸设备（iPad 竖/横屏等）拿到的是图标工具栏 + 抽屉文件树 + 胶囊标签 + 符号栏，没有桌面顶栏/底栏，也不再默认分屏预览。
+- **可视化编辑在平板上保留「实时修改效果」**：`#view-visual` 依旧是"左预览 + 右样式面板"双栏（面板宽 380px，最多 42vw），点选预览里的元素、拖滑块改字号/颜色都即时生效；手机端仍是底部抽屉面板。
+- **平板项目列表两列**：避免宽屏下卡片拉得过宽。
+
+- **版本号**：`Beta2`（Android versionCode 7）；关于页文案改为「第二个公测版本」。
+- **多端适配**：「三端适配」更名为「多端适配」；**WebApp 项目的适配面板不再提供「电脑」**（APK 没有桌面形态，只保留手机 / 平板）。Web 项目仍是手机 / 平板 / 电脑三端，切到电脑自动切换 UA 与桌面浏览模式。
+- **首页菜单 Logo**：抽屉里 WebNeo 标题旁的图标换成品牌 W 标（`icons/logo-mark.png`，透明底 + 浅色圆角衬底，深色主题自动换底）。
+- **文件树放开后缀限制**：新建文件不再限制扩展名——`.vue`、`.toml`、`.env`、无扩展名都能建，未知类型按纯文本（plaintext）打开，图标统一用文本图标。
+- **文件夹管理**：长按任意文件夹（桌面端也可右键）弹出菜单：**新建文件 / 新建子文件夹 / 引入文件 / 重命名文件夹 / 删除文件夹 / 复制文件夹路径**。重命名会连同其中所有文件一起移动（已打开的标签、入口文件、Monaco 模型自动同步），删除会连带清空里面的文件（若这是最后一个 HTML 入口所在的文件夹则拒绝）。「引入文件」从设备多选文件直接放进该目录：文本类写进源码，图片 / 压缩包等存成二进制资源（同名自动加 `-2` 后缀，不覆盖）。
+- **长按菜单叠层修复**：Android WebView 长按会同时触发 pointer 定时器与 `contextmenu`，以前会弹出两个一样的菜单叠在一起；现在树菜单统一走 `openTreeMenuOnce()`（900ms 防重入 + 先关旧面板），实测"长按 + contextmenu"双触发只弹一个。
+- **编辑器空间更大**：手机端标签条 `38px → 31px`（内边距 `9/7px → 5/4px`、关闭键 19px），符号栏按钮 `38px → 30px`（内边距 `8px → 4px`），两行合计省出约 28px 全部给代码区（390×844 下编辑器高度 709px）。
+- **新建菜单标题**：文件树「＋」弹出的菜单标题改为「在根目录添加……」。
+- **创建工程页图标随类型切换**：纯 Web 项目显示经纬线地球（蓝调渐变衬底），WebApp 项目切换成安卓机器人 + 绿色渐变衬底，背景一起变。
+- **新建文件夹**：文件树上方「＋」改为菜单：**新建文件 / 新建文件夹 / 引入文件**；空文件夹也会持久化保留（`project.dirs`），全部折叠、定位文件、AI 跨项目写入都认得这些目录。
+
+### Beta1（v1.5.0-beta1）
+
+- **APK 保存在工程 `build/` 目录**：编译完成后不再直接下载，而是像 Android 工程一样写进项目的 `build/<应用名>.apk`（二进制文件保存在工程里，文件树可见、可长按导出 / 删除）。随后弹出「APK 已生成，是否安装？」——在 WebNeo App 内会调起系统安装器（写入「下载/WebNeo」后 `ACTION_VIEW`），在浏览器里则下载 APK 并提示去文件管理器安装。
+- **自定义启动图标**：打包面板新增「启动图标」，可选工程里的任意图片（`icon/…`）、上传新图（自动存进 `icon/`），或使用内置 WebNeo 图标；编译时按 mdpi / hdpi / xhdpi / xxhdpi / xxxhdpi 五个密度实时生成 PNG 写进 `res/mipmap-*`，`aapt2 dump badging` 的 application-icon 即为所选图标。
+- **可改 SDK 版本**：打包面板可设 `minSdk`（24–34）与 `targetSdk`（24–35），直接改写二进制清单的 `uses-sdk`；`minSdk` 低于 24 会被拒绝（壳的 dex 按 API 24 编译）。
+- **编译入口置顶**：手机端「更多」与桌面菜单的第一项都是「编译为 APK」，打包面板改名为「编译与打包」并分组（基本信息 / 启动图标 / SDK 版本 / PWA）。
+- **全新品牌图标**：应用图标、PWA 图标、favicon、Android 壳（本体与项目壳模板）全部换成新 W 标；项目壳模板取消了自适应图标层，改为 5 个密度的 `ic_launcher.png`，所以任意项目图标都能 1:1 替换。
+- **版本号**：`Beta1`（Android versionCode 6）。
+- **移动端光标水滴**：编辑器光标下方挂一枚可拖动的蓝色水滴手柄（`js/mobile-cursor.js`），按住即可像素级移动光标；选中文字时两端各有一枚，可拖拽调整选区；轻点水滴弹出操作气泡：**剪切 / 复制 / 粘贴 / 全选 / 撤销 / 重做 / 格式化**。剪贴板 API 被 WebView 拦截时自动弹出可长按粘贴的输入框。触屏设备上同时把光标加粗为 2px 实线、关闭悬停卡片与同类高亮，减少误触。
+
+### Beta1 · 关于页
+
+- 新增独立的「关于」界面（`#aboutPage`，照移动端信息页布局：圆形返回、大标题、应用图标 / 名称 / 版本、说明卡、圆角列表行），入口在首页侧边栏「关于」与设置页「打开关于页」，命令面板同样可达。
+- 启动画面：浅蓝白渐变底 + 居中透明 W 标（`icons/logo-mark.png`）+ 底部 WebNeo 字样；Android 端 `windowBackground` 同步为 `res/drawable/splash_bg.xml`（渐变 + `drawable-nodpi/splash_mark.png`），冷启动到网页启动屏无缝衔接。
+- 内容：AI 全量开发说明、第一个公测版本说明；**官方 QQ 群 1082060575**（点击经 `WebNeoAndroid.openIntent()` 调起 `mqqapi://` 群卡片，未安装 QQ / 纯浏览器时自动复制群号）；**B站个人号 UID:1352017929**（跳转 space.bilibili.com，避免与工作室官号混淆）。
+- Android 壳（本体与项目壳模板）新增通用 `openIntent(uri)` 桥，可直接唤起 QQ / B站等外部 App。
+
+### v1.4.0 更新
+
+- **APK 编译链换成「浏览器内等价工具链」**（关键修复）：不再依赖固定包名 + 资源占位符替换，而是在浏览器里直接完成 `aapt2`（解析并重写二进制 `AndroidManifest.xml`：package / versionCode / versionName / label，字符串池按 AXML 规范重新编码）、`d8`（复用壳模板里已 dex 的通用 Activity）、`zipalign`（4 字节对齐、全 STORED）、`apksigner`（v2 签名）。因此**任意包名 / 版本 / 应用名**都能直接编译出可安装 APK，并附带自检（EOCD、签名块、清单包名、classes.dex、assets 数量）。
+- **真机下载修复**：打包产物通过 `window.WebNeoAndroid.saveFile(name, base64, mime)` 交给壳保存到「下载/WebNeo」，不再依赖 WebView 里无效的 `blob:` 下载；该桥同时补进了项目壳模板（`android-shell/`），所以打包出来的 App 也能导出文件。修复了 `Bridge.toast` 的递归调用。
+- **创建工程表单**：新建项目改为参考截图的三段式表单——**工程类型**（纯Web项目 / WebApp项目，带下拉选择）、**工程模板**（空白项目 / Material You / Flow 清单 / Markdown 编辑器，默认空白，点「选择」弹出模板列表）、**工程名称**、**软件名称**、**软件包名**（选择纯Web项目时自动隐藏）。
+- **WebAppManifest.json**：选择 WebApp项目时，前端源码写入 `native/` 子目录，根目录生成 `WebappManifest.json`（字段与顺序：`appName / packageName / versionName / versionCode / projectType / websiteUrl / iconPath / splashImagePath / webSourcePath / entryFileName / packagingMode / resourceMode / enablePackageProtection / protectionOptions / startupPerformanceMode / createTime / createDate / lastModified / generatedBy / id`）。打包面板读取该清单作为默认参数，打包成功后回写包名 / 版本。
+- **首页左侧滑边栏**：顶栏「菜单」滑出独立侧边栏（品牌头 + 插件管理 / 插件手册 / 导入 ZIP 项目），并删掉首页的「预览」「插件」两个重复图标（首页工具栏由 6 个减到 4 个：菜单 / 搜索 / 排序 / 设置）。
+- **导入 ZIP 项目**：支持 STORED 与 DEFLATE 压缩的 `.zip`（`DecompressionStream('deflate-raw')`），自动去掉单一外层目录、跳过 `__MACOSX` / 二进制资源，识别 `WebappManifest.json` 还原成 WebApp 工程，否则按静态站点导入。
+- **预览支持子目录入口**：`buildDoc` 现在按入口所在目录解析 `<link>` / `<script src>` 的相对路径，`native/index.html` 引用 `styles.css` 可正确内联预览 / 导出单文件。
+- **Android 壳同步**：版本 1.4.0（versionCode 5），包名 `sbzy.sinus.webneo` 不变，覆盖安装即可升级。
+
+### v1.3.0 更新
+
+- **AI 助手打通全部项目**：不再要求先打开某个项目——首页直接唤起 AI 也能干活。新增 `list_projects` 工具，`list_files` / `read_file` / `write_file` / `delete_file` 都支持 `project` 参数（项目名或 id，省略则作用于当前项目），跨项目写入会立刻落库并刷新首页列表；系统提示词里会带上全部项目清单（名称 / 类型 / 文件数 / 入口 / id）。
+- **菜单收敛**：纯 Web 项目的菜单不再出现「编译为 APK」（首页项目卡片菜单、首页抽屉菜单、编辑页「更多」菜单三处统一，只有 WebApp 项目才有）；「AI 助手」提到菜单最前面——Web 项目第 1 项，WebApp 项目第 2 项（第 1 项是编译）。
+- **启动图标 Bug 修复（重要）**：三处问题一起修了 —— ① 图标解码改为 `createImageBitmap → <img>/decode()` 双通道（部分 Android WebView 拒绝解码 Blob，旧逻辑会静默回退成默认图标），`canvas.toBlob` 不可用时还有 `toDataURL` 兜底，SVG 也能当图标；② 编译链新增图标自检：选好的图必须真的替换掉壳模板里的 5 个密度 × 圆/方共 10 个 PNG，否则直接报错（以前是「编译成功但图标没换」）；③ **真正的元凶**：`Downloads/WebNeo` 里同名 APK 被 MediaStore 记成多行，`installApk` 取第一行 → 装到的是上一次（旧图标）的包。现在 `saveFile` 写新包前先删同名旧记录，`installApk` 按 `_ID DESC` 取最新一条（IDE 与打包出来的壳都改了）。
+- **模板与首页分类**：模板列表重排为「空白项目（默认）→ Material You（内置 MD3，直接写出谷歌标准的 UI）→ Flow 清单 → Markdown 编辑器（一个 Markdown 编辑页，支持可视化观看）」；随 Aurora 落地页模板一起移除了模板内 `href="#cta"` 的锚点跳转通道；首页项目列表区分 Web 与 WebApp——WebApp 卡片整体走绿色（强调条 + 渐变图标）、图标换成安卓机器人、标签由「WEB」改为「APP」（依据 `appType === 'webapp'` 或项目内含 `WebappManifest.json` 自动判定）。
+- **预览页改造**：删掉预览顶栏右侧的「可视化编辑 / AI 助手」两个图标，以及「手机 / 平板 / 桌面」分段、刷新、控制台按钮；主预览去掉手机边框，网页直接铺满预览区。这些操作统一收进右上角「预览菜单」（⋮）：**查看控制台 / 刷新 / 清除缓存 / 三端适配效果**（桌面端工具栏同样只留这一枚菜单按钮；控制台有输出时菜单按钮上显示红色角标）。「清除缓存」会清空控制台、`sessionStorage` 与 `webneo-preview*` 缓存并重建预览，不触碰 `localStorage` 里的项目与设置。「三端适配效果」弹出全屏弹层（右上角 × 关闭，也可用返回键关闭），顶部「手机 / 平板 / 电脑」分段切换，中间用真实边框展示预览——手机（刘海圆角）、平板（圆角 + 摄像头）、电脑（显示器 + 支架底座）；每个设备独立设置逻辑尺寸与 UA：手机 390×844（iPhone UA）、平板 768×1024（iPad UA）、电脑 1280×800（Windows Chrome UA + 桌面浏览模式：`navigator.userAgent/platform/maxTouchPoints`、`userAgentData.mobile`、`pointer/hover` 媒体查询与 `viewport` 一并切换），切到电脑时页面按 1280 宽桌面布局渲染。
+- **内置「打包为 APK」**：在浏览器 / App 内直接把当前项目打包成可安装的 Android APK，无需服务器。WebNeo 预编译了一个通用 WebView 壳模板（`android-shell/` → `vendor/apk-shell/shell.apk`，约 173 KB，全部 ZIP 条目 STORED + 4 字节对齐），打包时在浏览器里读取 ZIP、注入 `assets/www/*` 项目文件、把桌面应用名替换为项目名，再用内嵌的自签名 RSA-2048 密钥做 **APK Signature Scheme v2 签名**并下载。输出包名固定 `sbzy.sinus.webneo.app`、图标为 WebNeo、应用名取项目名（中文约 9 字以内）；自签名、v2-only，Android 7.0+ 可安装（需允许安装未知应用）。原 PWA ZIP 打包保留为第二个选项。
+- **标签页按 VS Code 交互重做**：编辑页标签对应「已打开的文件」而不是全部文件——新项目只打开入口文件，从文件树 / 文件选择器打开其他文件才新增标签；点 × 仅关闭标签不删除文件；关闭当前标签后激活相邻标签；未保存时显示实心圆点；标签栏可横向滚动、当前标签自动滚入视野；支持关闭其他 / 关闭右侧 / 关闭已保存 / 全部关闭、在文件树中定位、复制路径、桌面端拖拽重排、右键菜单、中键关闭、`Ctrl+Tab` / `Ctrl+Shift+Tab` 循环切换、`Ctrl+W` 关闭当前标签；全部关闭后显示「没有打开的文件」空态。打开的标签与激活文件随项目持久化。
+- **文件树抽屉修复与长按菜单**：文件树改为事件委托实现，根目录、任意子文件夹、全部折叠 / 全部展开按钮均可可靠开合，折叠状态在重渲染后保持；**长按文件**（手机 / 平板触摸或鼠标按住约 0.5 秒，桌面端也可右键）弹出操作菜单：**重命名**（可改文件名或移动目录，标签页自动同步）、**删除文件**（二次确认）、复制文件路径。
+- **手机端重复入口精简**：删掉编辑页工具栏里的控制台图标（预览页已有）、文件树抽屉里的「设置」和「其他选项」图标（顶栏与「更多」已有）、预览页的 AI 助手悬浮按钮；手机端 AI 悬浮按钮只在项目页显示。各工具栏保留核心图标：项目页 6 个、编辑页 6 个、抽屉 5 个。
+- **Android 壳同步**：版本 1.3.0（versionCode 4），包名 `sbzy.sinus.webneo` 不变，覆盖安装即可升级。
+
+### v1.2.0 更新
+
+- **手机端 IDE 风格界面重做**：手机 / 窄屏（≤899px）改为参考主流移动 IDE 的布局——顶部改为按视图分组的**纯图标工具栏**（项目页：菜单 / 搜索 / 终端 / 插件 / 模板（带红点）/ 排序 / 设置；编辑页：文件树 / 终端 / 撤销 / 重做 / 绿色运行 / 保存 / 更多），隐藏桌面顶栏与底部导航栏，桌面端（≥900px）保持不变。
+- **文件树抽屉**：编辑页左上角滑出约 78% 宽的圆角抽屉，顶部为项目工具条（项目操作 / 定位当前文件 / 折叠全部 / 展开全部 / 新建文件 / 保存 / 更多），中间为带目录层级的文件树（彩色图标 + 当前文件胶囊高亮 + 未保存圆点），底部为红色「退出项目」（自动保存后回到项目列表）。
+- **胶囊文件标签 + 快捷输入键**：文件标签改为胶囊样式；键盘上方新增可横向滑动的快捷输入键行（`Tab { } ( ) [ ] < > = " ' …`），`interactive-widget=resizes-content` 让按键行紧贴软键盘。
+- **项目列表卡片重做**：横向白色圆角卡片，左侧彩色强调条、56px 渐变色方形图标、标题 + `WEB/JS/CSS/JSON/TEXT` 标签 + 自动生成的包名 `webneo.xxxxxx`、右侧 ⓘ 与 `MM/DD` 日期；支持搜索过滤、排序切换（最近修改 / 名称 / 大小）；右下角圆角方形「＋」新建 FAB 与 AI FAB。
+- **默认浅色 + 蓝调白底**：新用户默认浅色主题，浅色表面更接近白色（`#f5f9ff` 系）；Monaco 浅色主题换用参考图配色（蓝色标签、灰色斜体属性名、绿色字符串）；旧版本已保存的紫色配置通过 `uiV2` 一次性迁移到浅色 + 蓝色。
+- **Android 壳同步**：版本 1.2.0（versionCode 3），系统状态栏 / 导航栏适配浅色（`#F4F8FF` + 深色图标），新增 `WebNeoAndroid.setTheme('light'|'dark')` 桥随应用主题实时切换。
+
+### 历史版本
+
+- **v1.1.0**：蓝色主题（默认种子色 `#1E8FFF`，旧紫色配置自动迁移）、深海军蓝 + 亮蓝「W」新品牌图标、Dock 栏图标尺寸修复、编辑器主题跟随修复、新增 Android WebView 壳 APK（包名 `sbzy.sinus.webneo`）。
+- **v1.0.0**：首个版本——本地 Monaco、MD3、实时预览、可视化编辑、JS 插件系统、Neo AI、WebApp 打包、PWA。
+
+---
+
+## 📸 界面预览
+
+| 移动端 · 项目列表 | 移动端 · 文件树抽屉 |
+| --- | --- |
+| ![移动端项目](docs/screenshots/mobile-projects.png) | ![移动端文件树抽屉](docs/screenshots/mobile-drawer.png) |
+| **移动端 · 代码编辑（VS Code 风格标签页 + 快捷输入键）** | **移动端 · 预览** |
+| ![移动端代码编辑](docs/screenshots/mobile-code.png) | ![移动端预览](docs/screenshots/mobile-preview.png) |
+| **移动端 · 打包项目（APK / PWA）** | **移动端 · APK 打包完成** |
+| ![移动端打包项目](docs/screenshots/mobile-package.png) | ![移动端 APK 打包完成](docs/screenshots/mobile-package-result.png) |
+| **移动端 · 可视化编辑** | **移动端 · 插件** |
+| ![移动端可视化编辑](docs/screenshots/mobile-visual.png) | ![移动端插件](docs/screenshots/mobile-plugins.png) |
+| **桌面端 · 代码 + 分屏预览** | **桌面端 · 可视化编辑** |
+| ![桌面端代码页](docs/screenshots/desktop-code.png) | ![桌面端可视化编辑](docs/screenshots/desktop-visual.png) |
+| **桌面端 · 项目** | **桌面端 · 预览** |
+| ![桌面端项目](docs/screenshots/desktop-projects.png) | ![桌面端预览](docs/screenshots/desktop-preview.png) |
+| **桌面端 · 浅色主题** | **桌面端 · 设置** |
+| ![桌面端浅色主题](docs/screenshots/desktop-light.png) | ![桌面端设置](docs/screenshots/desktop-settings.png) |
+
+---
+
+## ✨ 功能一览
+
+| 模块 | 说明 |
+| --- | --- |
+| **本地 Monaco 编辑器** | `vendor/monaco/vs` 本地部署 Monaco Editor 0.52.2（AMD 版），不依赖任何 CDN。含 HTML / CSS / JS / JSON 语言服务（补全、诊断、格式化），自定义深色 / 浅色主题，字体大小、自动换行、Tab 宽度均可调。 |
+| **移动端适配 · MD3** | 界面完全基于 Material Design 3 设计令牌，组件使用 `@material/web`（导航栏、开关、对话框等）并配合自定义 MD3 风格底部面板、Snackbar、分段按钮。支持 **动态配色（Material You）**：任选种子颜色，自动生成整套深浅色令牌。 |
+| **项目与多文件** | 多项目（IndexedDB 本地持久化）、每个项目多文件（HTML / CSS / JS / JSON / MD / SVG / TXT）、**VS Code 风格标签页**（只列已打开文件、关闭不删文件、未保存圆点、拖拽重排、右键 / 长按菜单、全部关闭空态）、文件树抽屉（长按重命名 / 删除）、导入 `.html` 或导出的 `.json`。4 套内置模板：空白项目（默认）、Material You（内置 MD3）、Flow 清单、Markdown 编辑器（实时可视化预览）。 |
+| **实时预览** | 把本地 `<link rel="stylesheet">` 与 `<script src>` 内联进预览文档，支持手机（390×844）/ 平板 / 桌面三种设备框等比缩放；内置控制台（捕获 `console.*` 与运行时错误、未捕获 Promise 拒绝）；宽屏（≥1000px）时在代码页提供**分屏实时预览**，编辑后自动刷新。 |
+| **可视化编辑** | 在预览中点选任意元素，右侧 / 底部面板可修改：颜色、背景、字号、字重、对齐、内边距、外边距、圆角、间距、显示模式、Flex 方向 / 主轴 / 交叉轴；直接编辑文本、增删改属性；插入组件库（标题、段落、按钮、图片、卡片、表单…）；上移 / 下移 / 复制 / 删除 / 选择父级；完整撤销重做。修改自动写回 HTML 源码。 |
+| **JS 插件系统** | 纯 JavaScript 插件：`WebNeo.plugin({ id, name, activate(ctx) })`。可注册命令（命令面板）、工具栏按钮、改写预览 HTML、监听 save / preview / package 等钩子、注册 AI 工具、读写项目文件、操作编辑器与 UI 面板。内置 4 个示例插件：UI 片段库、暗色预览、SEO 体检、配色提取器。详见 [docs/PLUGIN_API.md](docs/PLUGIN_API.md)。 |
+| **内置 AI 工具** | 「Neo AI」助手面板：兼容任何 OpenAI 格式的 `/chat/completions` 接口（预设 DeepSeek / OpenAI / 通义千问 / 自定义）。**Agent 模式**下模型可调用 `list_files / read_file / write_file / delete_file` 以及插件注册的工具，直接读写项目文件并自动刷新预览；非 Agent 模式下输出代码块，点「应用」即可写入对应文件。支持流式输出、停止生成、快捷指令。API Key 只保存在此浏览器的 localStorage。 |
+| **打包项目（APK / PWA）** | 点「打包项目」可选两种产物：**① APK**：在浏览器内完成模板壳注入 + 应用名替换 + APK v2 签名，直接下载可安装 APK（详见下方说明）；**② PWA WebApp ZIP**：自动生成 `manifest.webmanifest`、`sw.js`（离线缓存）、192 / 512 / maskable 应用图标（按主题色实时绘制）、`README.txt`，并注入 manifest、主题色、Apple 图标等 meta。解压后部署到任意静态托管即可「添加到主屏幕」离线运行。 |
+| **PWA 本体** | WebNeo 自身也是可安装、可离线的 PWA：`manifest.webmanifest` + `sw.js` 预缓存应用外壳，Monaco 的语言包等运行时资源采用 stale-while-revalidate 按需缓存。 |
+| **Android APK** | 原生 WebView 壳：内置全部前端资源并通过虚拟 `https://webneo.local/` 源提供（ES Modules / Worker / Service Worker 均为安全上下文）；支持文件选择、`window.__webneoBack` 系统返回键接管（关闭 AI/面板 → 返回上一视图 → 退出）、原生导出（`window.WebNeoAndroid.saveFile` 将打包 APK / ZIP / 导出 JSON 等保存到 `Download/WebNeo`）。 |
+| **其它** | 命令面板（`Ctrl/Cmd+K`）、全局搜索式操作、`.webneo.json` 项目备份导出 / 导入、全部数据导出、系统主题跟随、多种种子色一键切换。 |
+
+---
+
+## 🚀 快速开始
+
+WebNeo 使用 ES Modules、Monaco Worker 与 Service Worker，**必须通过 HTTP(S) 访问，不能直接双击 `index.html`（file://）打开**。
+
+```bash
+cd WebNeo
+python3 serve.py            # 推荐：http://localhost:5173（自动补齐 MIME、禁用缓存）
+# 或
+python3 -m http.server 5173
+# 或
+npx serve .
+```
+
+- 电脑浏览器打开 `http://localhost:5173/`，即可获得完整桌面体验（宽屏自动出现分屏预览，AI 面板停靠右下角）。
+- 手机与电脑连同一 Wi-Fi 后，用 `serve.py` 打印的局域网地址访问（在手机上体验移动端布局）。
+- 安装为 App / 离线使用需要 **HTTPS 或 localhost**：可部署到 GitHub Pages、Vercel、Netlify、Cloudflare Pages 等任意静态托管；局域网 HTTP 访问时除 Service Worker 离线缓存外全部功能可用。
+
+> 首次打开会自动用 Material You 模板创建一个「我的第一个网页」项目，方便直接体验预览、可视化编辑、AI 与打包。
+
+### 安装 Android APK
+
+直接安装 `WebNeo-Beta2.apk`（Android 7.0 / API 24 及以上，`targetSdk 34`，仅申请网络权限）：
+
+- 应用名 **WebNeo**，包名 **`io.sinus.webneo`**，版本 Beta2（versionCode 7）。
+- ⚠️ 包名由旧版 `sbzy.sinus.webneo` 改为 `io.sinus.webneo`，属于全新应用：**无法覆盖安装旧版**，可与旧版并存，两者数据不互通（升级前请先在旧版里导出项目 JSON）。
+- APK 自带 Web 资源，**离线可用**；界面在系统 WebView 中运行，文件导出（项目 JSON、WebApp ZIP）会保存到系统「下载/WebNeo」目录。
+- 重新构建：`ANDROID_HOME=/path/to/android-sdk tools/build_android.sh`（需要 build-tools、平台 android.jar、JDK 11+ 或 `ECJ_JAR`；签名证书在 `android/webneo-release.jks`，默认口令 `webneo2026`，详见 `android/README.md`）。
+  - 非 x86 主机（如 arm64）：官方 build-tools 的 `aapt2`/`zipalign` 是 x86_64 二进制，需改用发行版自带版本，例如
+    `ANDROID_HOME=/opt/asdk AAPT2=/usr/bin/aapt2 ZIPALIGN=/usr/bin/zipalign tools/build_android.sh`。
+
+---
+
+## 📱 界面与使用
+
+共 5 个视图。**桌面端（≥900px）**底部为 MD3 导航栏 + 顶部栏，代码页右侧为分屏实时预览；**手机端（≤899px）**隐藏底部导航，改为顶部按视图分组的图标工具栏，编辑页通过左上角按钮打开文件树抽屉，键盘上方提供快捷输入键行：
+
+1. **项目**：项目卡片列表、4 个快捷入口（新建项目 / AI 生成网页 / 可视化编辑 / 打包 WebApp）、新建与导入。
+2. **代码**：文件标签页 + 工具栏（撤销 / 重做 / 查找 / 格式化 / 分屏 / 命令面板 / 插件按钮）+ 本地 Monaco；状态栏显示光标、语言与保存状态。宽屏下右侧为分屏实时预览。
+3. **预览**：设备切换（手机 / 平板 / 桌面）、刷新、控制台面板（错误 / 警告计数徽标）。
+4. **可视化**：上方为可点选的实时页面，下方（桌面端为右侧）为属性面板：样式 / 内容 / 属性 / 组件。
+5. **插件**：已安装插件（启用开关、查看源码、卸载）、示例插件画廊（一键安装）、开发文档、在线编写插件、从 `.js` 文件安装。
+
+桌面顶部栏：菜单（新建 / 导入 / 重命名 / 打包 / 导出项目 JSON / 导出单文件 HTML / 命令面板 / 设置）、命令面板、打包、设置；手机端顶部图标工具栏中「⋮」更多面板同样可打开格式化、查找、可视化、新建文件、插件管理、AI、打包、设置等操作。魔法棒 FAB 可唤起 Neo AI（桌面端各视图可用；手机端仅在项目页显示，编辑页 / 预览页可从「更多」中的「AI 助手」打开）。
+
+**AI 配置**：设置 → AI 助手 → 选择服务商或自定义 Base URL / API Key / 模型 → 测试连接。填 DeepSeek 的 `sk-...` 即可使用 `deepseek-chat`；任何 OpenAI 兼容网关同理。
+
+---
+
+## 🏗️ 技术架构
+
+```
+WebNeo/
+├── index.html                 应用外壳（顶部栏、5 个视图、底部 MD3 导航、AI 面板、Sheet/Toast 容器）
+├── manifest.webmanifest       WebNeo 自身的 PWA 清单
+├── sw.js                      WebNeo 自身的 Service Worker（预缓存外壳 + 运行时缓存）
+├── serve.py                   本地开发服务器（正确 MIME、无缓存）
+├── icons/                     应用图标（源图 + 192/512/maskable PNG + apple-touch + favicon）
+├── css/app.css                全部样式：MD3 设计令牌、移动优先响应式布局（断点 640 / 900 / 1000 / 1200）
+├── js/
+│   ├── app.js                 启动编排与全部业务胶水：路由、项目、文件、预览同步、设置、命令面板、打包表单
+│   ├── md3.js                 Material You 动态配色：种子色 → 深浅色完整 MD3 令牌，写入 CSS 变量
+│   ├── store.js               IndexedDB（webneo-db：projects / plugins / kv）+ localStorage 设置与回退
+│   ├── ui.js                  图标、Toast、底部 Sheet、ActionSheet、md-dialog 封装、代码高亮、Markdown
+│   ├── templates.js           4 个项目模板（空白 / MD3 / Flow 清单 / Markdown）、8 个 UI 片段、12 个可视化组件
+│   ├── editor.js              Monaco 宿主：主题、模型管理、格式化、光标 / 保存快捷键
+│   ├── preview.js             预览构建（内联本地 CSS/JS、控制台桥）、设备缩放、可视化运行时注入
+│   ├── visual.js              可视化编辑器：选中信息、样式/内容/属性/组件面板、撤销重做、结构操作
+│   ├── plugins.js             插件宿主（WebNeo.plugin API、生命周期、作用域存储）与 4 个内置插件
+│   ├── ai.js                  SSE 流式 Chat Completions 客户端 + AIAssistant（Agent 工具循环、消息渲染）
+│   ├── build.js               纯前端 ZIP 打包（store 模式 + CRC32）、PWA 生成、图标 Canvas 绘制、导入解析
+│   ├── apk-core.js            纯函数 APK 核心：ZIP 读取 / STORED 重写（4 字节对齐）、APK Signature Scheme v2 签名、应用名替换、壳注入
+│   ├── apk-key.js             内嵌自签名 RSA-2048 密钥与证书（用于项目 APK v2 签名）
+│   ├── apk.js                 浏览器端「打包为 APK」流程：拉取壳模板 → 注入项目 → 签名 → 下载
+│   └── icons.js               内置 Material Symbols 图标集（187KB，按需取用）
+├── plugins/
+│   └── hello-webneo.js        可直接安装的示例插件（项目统计 + 插入页脚）
+├── docs/
+│   ├── PLUGIN_API.md          插件开发指南
+│   └── screenshots/           界面截图（深色 / 浅色、桌面 / 移动端）
+├── android/                   WebNeo 本体 Android 壳工程（纯 android.app.Activity + WebView，无 AndroidX）
+│   ├── AndroidManifest.xml    包名 io.sinus.webneo，API 24+，仅 INTERNET 权限
+│   ├── java/io/sinus/webneo/MainActivity.java
+│   ├── res/                   主题、颜色、自适应图标（mipmap-anydpi-v26 + 各密度 mipmap）
+│   └── webneo-release.jks     签名证书（口令 webneo2026，仅用于本地更新签名，勿公开）
+├── android-shell/             项目 APK 打包用的通用 WebView 壳模板工程（包名 sbzy.sinus.webneo.app，应用名占位符）
+├── tools/
+│   ├── make_icons.py          从 icons/icon-source.png 生成各尺寸 PWA 图标
+│   ├── build_shell_template.sh 免 Gradle 编译通用壳模板 → vendor/apk-shell/shell.apk
+│   └── build_android.sh       免 Gradle 构建 APK（aapt2 → ecj/javac → d8 → zipalign → apksigner）
+└── vendor/
+    ├── monaco/vs/             Monaco Editor 0.52.2（AMD min 版，~14MB，含全部语言）
+    ├── apk-shell/shell.apk    预编译的通用 WebView 壳模板（~173KB，全 STORED，供浏览器内注入项目后重新签名）
+    └── md3/md3.bundle.js      @material/web 2.4.0 + labs（navigation-bar、card、badge 等）+ material-color-utilities
+```
+
+**关键实现说明**
+
+- **零构建**：全部源码为原生 ES Modules，浏览器直接运行；第三方库已预先打包为静态资源放在 `vendor/`，运行时不需要网络。
+- **Monaco 本地加载**：`index.html` 中通过 AMD `loader.js` + 自定义 `MonacoEnvironment.getWorkerUrl`（Blob `importScripts` 指向本地 `workerMain.js`）加载，Worker 内 `baseUrl` 指向 `vs/` 的上一级目录，HTML/CSS/JS/JSON 语言服务均可用，无任何 CDN 请求。
+- **动态配色**：`js/md3.js` 使用 `material-color-utilities` 的 `themeFromSourceColor` 生成 `--md-sys-color-*` 全套令牌（含自定义 surface-container 层级），所有组件与自定义样式只引用这些令牌，因此换种子色 / 切换深浅色即刻全界面生效（包括 Monaco 主题）。
+- **存储**：项目与插件记录存 IndexedDB（`webneo-db`），设置与插件私有存储存 localStorage；IndexedDB 不可用（如部分无痕模式）时自动回退到 localStorage。首次打开写入 4 个内置插件记录（前 3 个默认启用，配色提取器留在示例画廊中演示一键安装）。
+- **预览沙箱**：预览 iframe 使用 `sandbox="allow-scripts allow-modals allow-forms allow-popups allow-same-origin allow-downloads"` + `srcdoc`，父子通过 `postMessage` 通信（校验 `e.source`）；控制台与错误捕获通过注入的 runtime 完成；可视化模式额外注入选中高亮与元素信息 runtime。
+- **可视化回写**：可视化编辑在 `iframe` 的 DOM 上实时操作并回传 `body.innerHTML`，主进程用 `DOMParser` 把它写回源 HTML 的 `<body>` 内，保留 `<head>` 与格式化；历史栈保存快照，支持撤销 / 重做。
+- **AI Agent**：`js/ai.js` 手写 SSE 解析（兼容非流式返回；若接口不支持 `tools` 会自动去掉工具重试一次），最多 8 轮工具调用，文件操作工具直接走 `updateFile / createFile / deleteFile`，与手动编辑共享保存与预览刷新链路。
+- **WebApp 打包**：`js/build.js` 内置无依赖 ZIP 写入器（store + CRC32 + UTF-8 文件名）；图标用 Canvas 按所选主题色绘制；生成的 `sw.js` 为 cache-first 预缓存，安装后离线可用。
+- **项目 APK 打包**：`android-shell/` 预编译为 `vendor/apk-shell/shell.apk`（`aapt2 link` 时以 `--min-sdk-version 24 --target-sdk-version 34` 生成，未签名、所有条目 STORED 且 4 字节对齐；应用名在 `resources.arsc` 中用 28 字节等长占位符 `WebNeoAppNamePlaceholder0000` 占位）。`js/apk.js` 拉取模板后调用 `js/apk-core.js`：解析 ZIP、去掉旧中央目录 / EOCD、写入壳条目 + `assets/www/*` 项目文件（新条目逐条计算 4 字节对齐 extra field `0xD935`）、在 `resources.arsc` 中把占位符替换为项目名（同步修正 UTF-8 与 UTF-16 长度）、用 WebCrypto SHA-256 / RSA-PSS 生成 **APK Signature Scheme v2** 签名块并重写 EOCD，产物经 `apksigner verify`（v2 true）、`zipalign -c 4`、`aapt2 dump badging` 校验。输出包名固定 `sbzy.sinus.webneo.app`、图标为 WebNeo、v2-only 自签名（无 v1 签名，Android 7.0+ 可安装）。
+- **Android 壳**：`MainActivity` 通过 `WebViewClient.shouldInterceptRequest` 把 `https://webneo.local/<path>` 映射到 APK 的 `assets/www/<path>`（按扩展名返回正确 MIME，保证 ES Modules / Worker / SW 可用且不依赖任何网络），开启 DOM Storage / Database，`textZoom` 固定 100%；`@JavascriptInterface` 暴露 `WebNeoAndroid.saveFile(name, base64, mime)`（API 29+ 写入 MediaStore `Download/WebNeo`，API 24–28 写入应用外部下载目录）；`js/ui.js` 的 `download()` 在检测到该桥时自动改走原生保存。返回键先调用 `window.__webneoBack()`（依次关闭 AI 面板、最上层 Sheet、回到项目页、回到入口文件），未消费再交给 WebView 历史 / 系统。
+
+---
+
+## 🧩 插件开发（30 秒版）
+
+```js
+WebNeo.plugin({
+  id: 'my-plugin', name: '我的插件', version: '1.0.0', author: '你', icon: 'bolt',
+  description: '一句话介绍',
+  activate: function (ctx) {
+    ctx.commands.register({ id: 'hi', title: '打个招呼', run: function () { ctx.ui.toast('Hello WebNeo!'); } });
+    ctx.toolbar.add({ id: 'footer', icon: 'code', title: '插入页脚', label: '页脚', run: function () {
+      ctx.editor.insertHtml('<footer>© 2026</footer>', { at: 'smart' });
+    }});
+    ctx.preview.transform(function (html) { return html; });
+    ctx.ai.registerTool({ name: 'echo', description: '回显文本', parameters: { type: 'object', properties: { text: { type: 'string' } } }, execute: async function (a) { return a.text; } });
+  }
+});
+```
+
+在「插件」页点击「编写插件」或「从 .js 文件安装插件」即可安装；`plugins/hello-webneo.js` 是可直接安装的完整示例。完整 API 见 **[docs/PLUGIN_API.md](docs/PLUGIN_API.md)**。
+
+---
+
+## 📦 打包项目说明（APK / PWA WebApp）
+
+项目页 / 编辑页「更多」/ 顶部栏点击「打包项目」（或命令面板「打包项目」），选择：
+
+**① 打包为 APK**：在浏览器内完成 `aapt2 → d8 → zipalign → apksigner` 全流程，直接输出 `<应用名>.apk`（约 180–200 KB），复制到 Android 手机安装即可（需在系统设置里允许浏览器 / 文件管理器「安装未知应用」）。说明与限制：
+
+- 打包面板里可填写**应用名称 / 软件包名 / 版本名称 / 版本号**，WebApp 工程默认取根目录 `WebappManifest.json`；包名任意合法（如 `com.yourcompany.app`），多个项目 APK 之间不会互相覆盖。
+- 应用图标为 WebNeo 图标；应用内页面通过虚拟 `https://webneo.local/` 从 APK 的 `assets/www/` 加载（入口由 `assets/www/.webneo-entry` 指定，支持 `native/index.html` 这类子目录入口），完全离线运行，除网络权限外不申请其他权限。
+- 自签名（RSA-2048）且只有 APK Signature Scheme v2 签名，要求 Android 7.0+；产物会做结构自检（EOCD / 签名块 / 清单包名 / dex / assets）。
+- 仅经过 `apksigner verify` / `zipalign -c 4` / `aapt2 dump badging` 静态校验，未在真机 / 模拟器上实际安装运行验证；在 WebNeo Android App 内打包时，APK 自动保存到系统「下载/WebNeo」目录（通过 `WebNeoAndroid.saveFile` 桥）。
+
+**② 打包 PWA ZIP**：原流程不变，产物示例：
+
+```
+webneo-<短名称>-webapp.zip
+├── index.html               入口（已注入 manifest / theme-color / apple meta / SW 注册）
+├── styles.css, app.js ...   项目源码（入口非 index.html 时会自动复制一份 index.html）
+├── icons/icon-192.png, icon-512.png, icon-maskable-512.png
+├── manifest.webmanifest     name / short_name / display: standalone / theme_color ...
+├── sw.js                    离线 Service Worker（cache-first）
+└── README.txt               部署与安装说明
+```
+
+部署到任意 HTTPS 静态服务器后：
+- **Android Chrome**：地址栏菜单或页面提示「安装应用 / 添加到主屏幕」；
+- **iOS Safari**：分享 →「添加到主屏幕」；
+- **桌面 Chrome / Edge**：地址栏右侧安装图标。
+
+---
+
+## 🔒 数据与隐私
+
+- 所有项目、插件、设置都保存在**当前浏览器本地**（IndexedDB / localStorage），不会上传到任何服务器。
+- AI 设置中的 API Key 只保存在本机 `localStorage`，请求由浏览器直接发往你配置的 Base URL。若服务商未开放浏览器跨域（CORS），连接会失败并给出提示——请选择支持浏览器直连的服务或自建代理网关。
+- 没有遥测、统计或外部字体 / 脚本请求；WebNeo 运行时完全自包含。
+
+## 🌐 浏览器支持
+
+推荐近两年的 Chrome / Edge（桌面与 Android）、Safari 16.4+（iOS / macOS）、Firefox 115+。移动端布局针对 390px 宽度优化，桌面端在 ≥1000px 时启用分屏预览与双栏可视化面板。
+
+## 📄 第三方组件
+
+| 组件 | 版本 | 许可 |
+| --- | --- | --- |
+| Monaco Editor | 0.52.2 | MIT |
+| @material/web | 2.4.0 | Apache-2.0 |
+| @material/material-color-utilities | 0.3.0 | Apache-2.0 |
+| Material Symbols (Rounded, 400) | 0.51.0 | Apache-2.0 |
+
+其余应用代码为 WebNeo 原创，可直接用于个人与商业项目。

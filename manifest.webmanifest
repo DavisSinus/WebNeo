@@ -1,0 +1,22 @@
+{
+  "name": "WebNeo · 移动端网页开发 WebApp",
+  "short_name": "WebNeo",
+  "description": "基于本地 Monaco 与 Material Design 3 的移动端网页开发 WebApp：实时预览、可视化编辑、JS 插件系统、内置 AI 工具、一键打包 PWA。",
+  "lang": "zh-CN",
+  "dir": "ltr",
+  "id": "./",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#0d2133",
+  "theme_color": "#162a3d",
+  "categories": ["developer", "productivity"],
+  "icons": [
+    { "src": "icons/favicon-32.png", "sizes": "32x32", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

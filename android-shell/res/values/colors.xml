@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#001A52</color>
+    <color name="webneo_surface">#F4F8FF</color>
+    <color name="webneo_bar">#F4F8FF</color>
+    <color name="webneo_bar_dark">#162A3D</color>
+    <color name="webneo_accent">#1E8FFF</color>
+</resources>

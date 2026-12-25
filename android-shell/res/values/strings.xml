@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Placeholder patched at packaging time to the user's project name (fixed byte length). -->
+    <string name="app_name">WebNeoAppNamePlaceholder0000</string>
+</resources>
