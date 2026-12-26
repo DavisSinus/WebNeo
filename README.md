@@ -68,7 +68,7 @@ npx serve app/src/main/assets/www
 
 ### 安装 Android APK
 
-直接安装 [`WebNeo-Beta3.apk`](https://github.com/DavisSinus/WebNeo/releases/download/v1.7.0-beta3/WebNeo-Beta3.apk)（Android 7.0 / API 24 及以上，`targetSdk 34`；权限：网络、安装未知应用、通知、前台服务）：
+直接安装 [`WebNeo-Beta3.apk`](https://github.com/DavisSinus/WebNeo/releases/download/v1.0-beta3/WebNeo-Beta3.apk)（Android 7.0 / API 24 及以上，`targetSdk 34`；权限：网络、安装未知应用、通知、前台服务）：
 
 - 应用名 **WebNeo**，包名 **`io.sinus.webneo`**，版本 Beta3（versionCode 9，原生宿主 Shell 版）。
 - ⚠️ 包名改为小写 **`io.sinus.webneo`**（旧版 `sbzy.sinus.webneo`、上一轮原生版 `io.Sinus.WebNeo` 均与之不同），属于全新应用：**无法覆盖安装旧版**，可与旧版并存，两者数据不互通（升级前请先在旧版里导出项目 JSON）。
