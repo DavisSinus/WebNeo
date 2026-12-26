@@ -1,21 +1,68 @@
 # 📝 WebNeo 更新日志
 
-## WebNeo Beta2 更新
-- **LSP（HTML / CSS / JavaScript）**：直接复用本地 Monaco 自带的 VS Code 语言服务（`vscode-html-languageservice`、`vscode-css-languageservice`、TypeScript 5.4、`vscode-json-languageservice`），worker 全是本地文件，**完全离线**。HTML 有标签/属性补全、悬停、格式化、`<style>/<script>` 内嵌诊断；CSS 有属性与取值补全、颜色提示、语法/lint 诊断、格式化；JS 有基于类型语义的补全（`el.` 出 DOM 成员）、悬停签名、语义诊断（拼写、类型不匹配）、格式化。按文件类型**懒加载**：HTML/CSS/JSON 立刻起，5MB 的 TS 编译器等空闲时段再起，手机首屏不受影响。受LSP能力的添加，新增**问题清单**功能。标签条右侧出现「错误/警告」计数徽标（没有问题时自动隐藏），点开是整项目的问题列表（错误码、文件:行:列），点一条直接跳到对应位置；桌面工具条、手机「更多」菜单、命令面板也都能进。
-- **插件 API 新增 LSP 对接层 `ctx.lsp.interface`**（CTX 平级别名 `ctx.lsp.*`）：
-  - 读：`languages() / activeModes() / status() / capabilities() / problems(path?) / onProblems(fn) / ensure(lang|path) / format(path?) / providers()`；
-  - 写：`registerProvider(lang, { id, triggerCharacters, provideCompletionItems, provideHover, provideDiagnostics })`，给 HTML / CSS / JavaScript / TypeScript / JSON 挂插件自己的补全、悬停、诊断，与内置语言服务并行，随插件停用自动卸载；`unregisterProvider(lang, id)` 可手动撤。
-  - 约束：语言白名单；同语言 provider id 去重；回调异常隔离；悬停/补全说明强制纯文本 markdown（`isTrusted:false`）；诊断 `source` 标为 `plugin:<id>`、在问题清单里用 `esc` 转义渲染；`hooks.on('lspProblems', snapshot)` 可订阅诊断汇总。
-  - 新增内置画廊插件「LSP 扩展示例」（`lsp-extras`）：CSS 变量悬停、`<img>` 缺 alt 警告、`console.log` 提醒、`console` 悬停。
-  - 新文件（`updateFile/createFile`）也会即时建后台模型并跑诊断，JSON 文件同样纳入问题清单。
-- 打开工程时会给所有 HTML/CSS/JS/JSON 建好后台模型，所以**没打开的文件报错也会出现在计数里**；非活动文件的内容改动同样会同步给语言服务。
+## WebNeo Beta3 更新
 
-- **平板端改用手机端 UI**：媒体查询从 `max-width:899px` 扩展为 `(max-width:899px), (pointer:coarse) and (max-width:1366px)`，桌面专属规则补上 `pointer:fine` 限定，JS 统一走 `isCompactLayout()`。于是 768–1366px 的触摸设备（iPad 竖/横屏等）拿到的是图标工具栏 + 抽屉文件树 + 胶囊标签 + 符号栏，没有桌面顶栏/底栏，也不再默认分屏预览。
-- **可视化编辑在平板上保留「实时修改效果」**：`#view-visual` 依旧是"左预览 + 右样式面板"双栏（面板宽 380px，最多 42vw），点选预览里的元素、拖滑块改字号/颜色都即时生效；手机端仍是底部抽屉面板。
-- **平板项目列表两列**：避免宽屏下卡片拉得过宽。
-- 一些小字眼的细节。
-- **以及一大堆大家可能已知但没上报的Bug和问题。**
+### 新增 PHP 开发支持
+- **内置 PHP 8.4 运行时（php-wasm）**：本地内置 `vendor/php-wasm`，按需懒加载、无需联网；只要项目里包含 `.php` 文件，预览就会交给真实的 PHP 执行，支持 `include / require`、`$_GET / $_POST / $_COOKIE / $_SESSION`、`echo`、函数与类等 PHP 语法。
+- **表单、会话与 PDO 数据库**：POST 表单提交、服务端校验、Cookie 会话与登录态都能在预览里跑通；PDO 驱动接入本地 pglite（数据存 IndexedDB），可做增删改查演示。
+- **4 个 PHP 工程模板**：PHP 空白文件、表单提交与服务器端验证、PDO 简易用户管理、会话登录与受保护页面（含 `dashboard.php` 访问拦截）。
+- **PHP 语言服务**：Monaco 编辑器新增 PHP 补全、函数签名/悬停提示与实时诊断（语法错误、未定义变量等），诊断结果同步进入「问题清单」，点问题可直接跳到对应代码位置；PHP 模板与文件树使用专属 PHP 图标。
+
+### 调整UI界面
+- **首页项目卡片 P2 重做**：极简卡片布局，左侧彩色强调色条 + 圆角渐变图标（Web 项目蓝青渐变、WebApp 项目绿色安卓机器人），只保留项目名、日期等核心信息；深色模式使用独立的深色渐变与底纹配色，图标对比度也更清楚。
+- **全新 Logo 与启动页**：应用图标、Android 桌面图标、启动页图标、PWA 图标、favicon 与关于页头像全部换成新版蓝色 W Logo；启动页精简为只保留透明 Logo 居中（深色模式带蓝色光晕），移除了 WebNeo 标题、加载提示与底部文字。
+- **首页抽屉菜单精简**：Logo 缩小为 38×38，副标题改为「手机端网页 IDE」；移除「关于」入口，菜单只保留「插件管理 / 插件手册 / 导入 ZIP 项目」。关于内容改为独立页面，可从设置页或命令面板进入。
+- **独立设置页**：从原来的弹层改为完整设置页，集中管理外观（浅色 / 深色 / 自动、MD3 主题色与自定义取色）、编辑器、预览、AI 服务商配置与连接测试、数据导出 / 清空、关于与版本信息。
+- **设置页新增「感谢项目及相关资源」入口**：新增独立致谢页面，集中列出 WebNeo 使用的全部开源项目与设计资源（Monaco Editor、VS Code 语言服务、TypeScript、@material/web、Lit、Material Color Utilities、Material Symbols、php-wasm、WeakerMap、PHP 8.4、PGlite、PostgreSQL、Android Open Source Project），并展示由 **Colin Viebrock** 设计、采用 **Creative Commons Attribution-ShareAlike 4.0（CC BY-SA 4.0）** 协议发布的纯文字 **PHP Logo**（不带椭圆底）及其署名；许可证标签可点击查看协议原文。
+- **自定义高亮主题**：设置里新增 Monaco 语法高亮主题选择，支持导入自定义 JSON 主题（`base / rules / colors`），导入后自动校验并应用，可随时切换或删除。
+- **可视化编辑界面调整**：手机端可视化编辑改为全屏、去掉手机边框；标题栏提供撤销 / 重做 / 更多菜单（AI 助手、刷新、预览卡尺、打开对象调整台）；选中元素后弹出底部对象调整台（样式 / 内容 / 属性 / 组件）；平板端继续保留“左预览 + 右属性面板”的双栏实时编辑布局。
+- **新增预览卡尺**：普通预览页和可视化编辑都可以打开卡尺模式，拖动测量元素或页面区域的实际像素尺寸（显示 `宽 × 高 px`），带十字辅助线与退出按钮。
+- **项目排序菜单**：首页排序改为底部菜单，可按「名称」或「更改时间」排序，右侧显示当前方向（A-Z / Z-A、新→旧 / 旧→新），下方提供「反转顺序」开关并即时重排；移除了旧的「大小」排序。
+- **插件源码预览配色同步**：插件源码弹层里的预览框会跟随当前选择的 Monaco 编辑器高亮主题（WebNeo 默认明暗、VS Dark、VS Light、高对比黑、高对比浅以及导入的自定义主题），背景、文字、边框和关键字 / 字符串 / 注释 / 数字等语法配色都与编辑器保持一致。
+
+### 优化用户体验
+- **PHP 预览加载页**：手机预览与桌面分屏在加载 PHP 页面时显示 MD3 风格加载页（紫色 PHP 图标、文件名、「正在加载 PHP 页面」和线性无定进度条）；加入短暂延迟显示与最短展示时长，避免快速加载时闪屏，加载完成或出错后平滑切换。
+- **项目卡片信息更准确**：首页 Web 项目不再显示无意义的包名，WebApp 项目读取并显示 `WebappManifest.json` 里的 `packageName`，修改 Manifest 后首页会同步更新。
+- **PHP 诊断接入问题清单**：PHP 语法错误、未定义变量等会和其他语言一起进入问题清单；标签栏右侧的错误 / 警告计数徽标实时更新，没有问题时自动隐藏，点问题可直达对应文件与行列。
+- **排序与视图细节**：排序菜单里的反转开关点击后立即重排，方向标签同步更新；切换深浅色后首页卡片、编辑器高亮与插件源码预览会即时切换配色，切换主题色会即时刷新整套 MD3 界面。
+- **PHP 模板与文件树细节**：PHP 模板在模板选择页单独分组展示，文件树、标签页和模板卡片统一使用 PHP 专属图标，便于区分普通网页项目与 PHP 项目。
+
+## WebNeo Beta2 更新
+
+### 原生 Android 重构与本地能力
+- **标准 Android 工程结构**：仓库改为原生 Android 工程布局（`settings.gradle` / `build.gradle` / `app/build.gradle`、`app/src/main/{AndroidManifest.xml,java,res,assets}`），前端 IDE 核心（Monaco、预览、可视化、插件、AI、LSP、打包）整体放进 `app/src/main/assets/www` 并在 WebView 中运行；旧的「PWA + IndexedDB 壳」由原生宿主 Shell 取代，包名仍为 `io.sinus.webneo`，versionCode 8。
+- **本地文件系统**：使用 `filesDir/workspace` 沙盒工作区，提供 `fs.*`（list / stat / readText / writeText / readBase64 / writeBase64 / mkdir / rename / copy / remove / tree / usage），包含路径清洗与 canonical 防穿越。
+- **本地存储与数据迁移**：项目拆成真实文件（`store/projects/<id>/project.json + files/ + binaries/`），插件与 kv 保存为 JSON 文件，设置保存为 `settings.json`；首次原生启动自动从旧 IndexedDB / localStorage 迁移一次；API Key 改由 **Android Keystore**（AES-256-GCM，密钥不可导出）封存。
+- **进程与终端**：`proc.*` 通过 `/system/bin/sh` 执行与后台托管，支持流式 `proc.output` / `proc.exit`；`term.*` 通过管道驱动交互式 sh（无 PTY，行模式）；代码页「⋮ 更多操作 → 终端」新增面板，支持新建会话、快捷键、清屏与后台保活。
+- **端口转发**：`port.*` 在 `127.0.0.1` 上转发到本机服务端口，WebView 内通过 `https://webneo.local/__port/<本地端口>/` 代理访问（仅 GET / HEAD）。
+- **权限与生命周期**：`perm.*` 管理通知与安装未知应用权限；`lifecycle.*` 提供 start / resume / pause / stop / trim / destroy 事件；支持可选的前台保活服务 `HostService`（Android 14+ `specialUse` 类型）。
+- **统一宿主桥**：新增 `window.WebNeoHost` 的 `init(token)` 握手、`invoke`（异步）/ `callSync`（白名单同步）与 `window.__webneoHostEmit` 事件回推；启动令牌经 URL 片段一次性下发并立即抹除。前端新增 `js/host.js` 统一封装 `Host.*`，`store.js / ui.js / app.js` 只依赖它；浏览器打开时 `Host.native=false` 自动回退原有 IndexedDB / WebCrypto / `<a download>` 实现。
+- **文档与构建调整**：新增 `docs/NATIVE_SHELL.md`（协议、方法清单、存储布局、限制与安全边界）；`serve.py` 根目录改到 `app/src/main/assets/www`；`tools/build_android.sh` 直接编译 `app/src/main/java` 与 `app/src/main/assets`（仍免 Gradle，签名凭据只走环境变量）。
+- **验证说明**：原生部分已完成编译、静态校验与前端模拟宿主回归，但未在真机或模拟器上运行验证。
+
+### 新增 LSP 与问题清单
+- **HTML / CSS / JavaScript 语言服务**：直接复用本地 Monaco 自带的 VS Code 语言服务（`vscode-html-languageservice`、`vscode-css-languageservice`、TypeScript 5.4、`vscode-json-languageservice`），worker 全部为本地文件，完全离线。HTML 支持标签 / 属性补全、悬停、格式化与 `<style> / <script>` 内嵌诊断；CSS 支持属性与取值补全、颜色提示、语法 / lint 诊断与格式化；JS 支持基于类型语义的补全（`el.` 出 DOM 成员）、悬停签名、语义诊断（拼写、类型不匹配）与格式化。
+- **按需懒加载**：HTML / CSS / JSON worker 立即启动，5MB 的 TypeScript 编译器等在空闲时段再启动，避免影响手机首屏。
+- **问题清单**：标签栏右侧显示「错误 / 警告」计数徽标（没有问题时自动隐藏），点开可查看整项目的问题列表（错误码、文件:行:列），点击任意问题可直接跳到对应位置；桌面工具条、手机「更多」菜单与命令面板均可进入。
+- **全项目后台模型**：打开工程时会为所有 HTML / CSS / JS / JSON 建好后台模型，因此未打开文件的报错也会计入数量；非活动文件的内容改动同样会同步给语言服务。
+- **插件 LSP 对接层**：新增 `ctx.lsp.interface`（`ctx.lsp.*`），支持读取 `languages() / activeModes() / status() / capabilities() / problems(path?) / onProblems(fn) / ensure(lang|path) / format(path?) / providers()`；支持写入 `registerProvider(lang, { id, triggerCharacters, provideCompletionItems, provideHover, provideDiagnostics })` 与 `unregisterProvider(lang, id)`，为 HTML / CSS / JavaScript / TypeScript / JSON 挂载插件补全、悬停与诊断，与内置语言服务并行并在插件停用后自动卸载。
+- **插件 LSP 约束**：语言白名单、同语言 provider id 去重、回调异常隔离；悬停 / 补全说明强制纯文本 markdown（`isTrusted:false`）；诊断 `source` 标记为 `plugin:<id>`，在问题清单里用 `esc` 转义渲染；可通过 `hooks.on('lspProblems', snapshot)` 订阅诊断汇总；新文件（`updateFile / createFile`）会即时建后台模型并运行诊断，JSON 文件同样纳入问题清单。
+- **LSP 扩展示例插件**：内置画廊插件「LSP 扩展示例」（`lsp-extras`），演示 CSS 变量悬停、`<img>` 缺 alt 警告、`console.log` 提醒与 `console` 悬停。
+
+### 安全加固
+- **插件沙箱与权限模型**：插件运行在独立沙箱 iframe（`sandbox="allow-scripts"`、无同源、自带严格 CSP 默认禁网），与主程序只通过 `postMessage` RPC 通信并按 `permissions` 逐项鉴权；安装前静态解析 manifest（不执行代码）并弹出权限确认面板；插件面板 HTML 使用白名单消毒。
+- **接口与数据安全**：页面与 Android 壳下发 CSP，4 个预览 iframe 去掉 `allow-same-origin`；Android 桥调用需一次性随机令牌；AI `write_file / delete_file` 仅限当前打开的项目且每次弹窗确认；API Key 改为 WebCrypto（AES-GCM）加密存储，导出数据不包含 Key；ZIP 导入加入路径清洗、条目数与体积上限。
+- **构建安全**：签名 keystore 移出仓库，构建脚本去掉默认口令（须通过 `WEBNEO_KS` / `WEBNEO_KS_PASS` 环境变量提供）。详细说明见 README「安全边界（说实话）」与 `docs/PLUGIN_API.md`。
+
+### 调整UI界面
+- **平板端改用手机端 UI**：媒体查询从 `max-width:899px` 扩展为 `(max-width:899px), (pointer:coarse) and (max-width:1366px)`，桌面专属规则补上 `pointer:fine` 限定，JS 统一走 `isCompactLayout()`；768–1366px 的触摸设备（如 iPad 竖屏 / 横屏）使用图标工具栏 + 抽屉文件树 + 胶囊标签 + 符号栏，不再显示桌面顶栏 / 底栏，也不再默认分屏预览。
+- **平板可视化编辑保留实时修改**：`#view-visual` 继续采用「左预览 + 右样式面板」双栏布局（面板宽 380px，最多 42vw），点选预览元素、拖动滑块修改字号或颜色均可即时生效；手机端仍使用底部抽屉面板。
+- **平板项目列表两列**：避免宽屏下项目卡片被拉得过宽。
+
+### 优化用户体验
+- **细节与 Bug 修复**：调整若干文案小细节，并修复一批已知但未上报的 Bug 与问题。
 
 ## WebNeo Beta1 发布
 
-WebNeo 的第一个版本；已支持**Web、Webapp开发，以及相对舒服的开发体验。**
+### 初始发布
+- **Web 与 WebApp 开发**：WebNeo 的第一个版本，已支持 Web、WebApp 开发，以及相对舒服的开发体验。

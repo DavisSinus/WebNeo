@@ -1,17 +1,22 @@
 package sbzy.sinus.webneo.app;
 
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
+import android.database.Cursor;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.StrictMode;
+import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.ConsoleMessage;
-import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -23,15 +28,12 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
-import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -39,11 +41,6 @@ import java.util.Map;
 /**
  * Generic WebApp shell used by WebNeo's "package as APK" feature.
  * The website's files are injected into assets/www when the APK is built in the browser.
- *
- * Files exported from the web app (APKs, zips, images …) stay inside the app's private
- * directory {@code filesDir/build/} — nothing is written to shared storage or Downloads.
- * Installing is done by handing a content:// URI (served by {@link ApkProvider}) to the
- * system package installer through a plain ACTION_VIEW intent.
  */
 public class ShellActivity extends Activity {
     private static final String ASSET_ROOT = "www";
@@ -82,7 +79,6 @@ public class ShellActivity extends Activity {
         MIME.put("xml", "application/xml");
         MIME.put("map", "application/json");
         MIME.put("zip", "application/zip");
-        MIME.put("apk", "application/vnd.android.package-archive");
         MIME.put("mp3", "audio/mpeg");
         MIME.put("wav", "audio/wav");
         MIME.put("mp4", "video/mp4");
@@ -129,15 +125,6 @@ public class ShellActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(false);
         s.setUserAgentString(s.getUserAgentString() + " WebNeoApp/1.0");
         webView.addJavascriptInterface(new Bridge(), "WebNeoAndroid");
-
-        // 页面里的 http/https 下载：直接在应用内抓取并保存到 filesDir/build/，
-        // 不经系统下载器，也不写公共下载目录。
-        webView.setDownloadListener(new DownloadListener() {
-            @Override
-            public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimeType, long contentLength) {
-                handleWebDownload(url, userAgent, mimeType);
-            }
-        });
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -329,157 +316,77 @@ public class ShellActivity extends Activity {
             return lastSavedName == null ? "" : lastSavedName;
         }
 
-        /**
-         * 把 blob / base64 数据保存到应用私有的 build/ 目录（filesDir/build/<name>）。
-         * 不写公共下载目录，也不经系统下载器。
-         */
+        /** Launch the system package installer for an APK that saveFile() already wrote to Downloads/WebNeo. */
         @JavascriptInterface
-        public boolean saveFile(String name, String base64, String mime) {
-            final String safe = sanitizeFileName(name);
+        public boolean installApk(String name) {
+            final String target = (name == null || name.trim().isEmpty()) ? lastSavedName : name.trim();
+            if (target == null || target.isEmpty()) {
+                toast("还没有可安装的 APK，请先编译");
+                return false;
+            }
+            return openInstaller(target);
+        }
+
+        /** Save a base64 payload into the device Downloads/WebNeo folder (blob: downloads are unsupported in WebView). */
+        @JavascriptInterface
+        public void saveFile(String name, String base64, String mime) {
+            if (name == null || name.trim().isEmpty()) name = "webneo-file";
+            name = name.replace('/', '_').replace('\\', '_').replace(':', '_');
+            final String safeName = name;
+            final String type = (mime == null || mime.trim().isEmpty()) ? "application/octet-stream" : mime;
             final byte[] bytes;
             try {
                 bytes = Base64.decode(base64 == null ? "" : base64, Base64.DEFAULT);
             } catch (Exception e) {
                 toast("保存失败：文件数据无效");
-                return false;
-            }
-            if (bytes.length == 0) {
-                toast("保存失败：文件内容为空");
-                return false;
-            }
-            try {
-                File dir = ApkProvider.dirOf(ShellActivity.this);
-                File target = new File(dir, safe);
-                OutputStream out = new BufferedOutputStream(new FileOutputStream(target));
-                try {
-                    out.write(bytes);
-                    out.flush();
-                } finally {
-                    try { out.close(); } catch (IOException ignored) { }
-                }
-                lastSavedName = safe;
-                toast("已保存到应用内 build/" + safe);
-                return true;
-            } catch (Exception e) {
-                toast("保存失败：" + e.getMessage());
-                return false;
-            }
-        }
-
-        /**
-         * 用 Intent 调起系统安装器：content://sbzy.sinus.webneo.apkprovider/build/<name>。
-         * 文件来自应用私有的 build/ 目录，不经过 Downloads。
-         */
-        @JavascriptInterface
-        public boolean installApk(String name) {
-            final String target = sanitizeFileName(
-                    (name == null || name.trim().isEmpty()) ? lastSavedName : name);
-            if (target == null || target.isEmpty()) {
-                toast("还没有可安装的 APK，请先编译");
-                return false;
-            }
-            File file = new File(ApkProvider.dirOf(ShellActivity.this), target);
-            if (!file.exists()) {
-                toast("找不到安装包 build/" + target + "，请先重新编译");
-                return false;
-            }
-            // Android 8+：需要「安装未知应用」权限，没有就带用户去开。
-            if (Build.VERSION.SDK_INT >= 26) {
-                try {
-                    if (!getPackageManager().canRequestPackageInstalls()) {
-                        Intent settings = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                Uri.parse("package:" + getPackageName()));
-                        settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        startActivity(settings);
-                        toast("请在设置里允许「安装未知应用」后再点一次安装");
-                        return false;
-                    }
-                } catch (Exception ignored) { }
+                return;
             }
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
                     try {
-                        Uri apkUri = ApkProvider.uriFor(ShellActivity.this, target);
-                        Intent intent = new Intent(Intent.ACTION_VIEW);
-                        intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
-                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                        startActivity(intent);
+                        String location = writeDownload(safeName, type, bytes);
+                        lastSavedName = safeName;
+                        toast("已保存到 " + location);
                     } catch (Exception e) {
-                        toast("无法启动安装：如未允许「安装未知应用」，请到系统设置里开启");
+                        toast("保存失败：" + e.getMessage());
                     }
                 }
             });
-            return true;
         }
     }
 
-    /* =========================== in-app downloads =========================== */
-
-    /**
-     * 页面里的 http/https 下载：应用内直接抓下来存到 filesDir/build/<name>，
-     * 然后 toast 提示。整个过程不调用系统 DownloadManager、不写公共目录。
-     */
-    private void handleWebDownload(final String url, final String userAgent, final String mimeType) {
-        if (url == null || url.trim().isEmpty()) return;
-        final String link = url.trim();
-        if (!link.startsWith("http://") && !link.startsWith("https://")) {
-            toast("这个链接无法在应用内下载");
-            return;
-        }
-        final String name = sanitizeFileName(fileNameFromUrl(link));
-        new Thread(new Runnable() {
+    /** Fire ACTION_VIEW on an APK living in Downloads/WebNeo so the system installer opens it. */
+    private boolean openInstaller(final String name) {
+        runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                HttpURLConnection conn = null;
-                InputStream in = null;
-                OutputStream out = null;
                 try {
-                    conn = (HttpURLConnection) new URL(link).openConnection();
-                    conn.setConnectTimeout(15000);
-                    conn.setReadTimeout(30000);
-                    if (userAgent != null && !userAgent.isEmpty()) conn.setRequestProperty("User-Agent", userAgent);
-                    conn.connect();
-                    int code = conn.getResponseCode();
-                    if (code < 200 || code >= 300) {
-                        toast("下载失败：HTTP " + code);
+                    // 只看最新的那一行（同名文件可能残留多行）
+                    Uri apkUri = findLatestDownload(name);
+                    if (apkUri == null) {
+                        File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                        File sub = dir == null ? null : new File(dir, "WebNeo");
+                        File f = sub == null ? null : new File(sub, name);
+                        if (f != null && f.exists()) {
+                            StrictMode.setVmPolicy(new StrictMode.VmPolicy.Builder().build());
+                            apkUri = Uri.fromFile(f);
+                        }
+                    }
+                    if (apkUri == null) {
+                        toast("找不到安装包，请重新编译");
                         return;
                     }
-                    in = conn.getInputStream();
-                    File dir = ApkProvider.dirOf(ShellActivity.this);
-                    File target = new File(dir, name);
-                    out = new BufferedOutputStream(new FileOutputStream(target));
-                    byte[] buf = new byte[64 * 1024];
-                    int n;
-                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                    out.flush();
-                    lastSavedName = name;
-                    toast("已下载到应用内 build/" + name);
+                    Intent intent = new Intent(Intent.ACTION_VIEW);
+                    intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
                 } catch (Exception e) {
-                    toast("下载失败：" + e.getMessage());
-                } finally {
-                    if (out != null) try { out.close(); } catch (IOException ignored) { }
-                    if (in != null) try { in.close(); } catch (IOException ignored) { }
-                    if (conn != null) conn.disconnect();
+                    toast("无法启动安装：如未允许「安装未知应用」，请到系统设置里开启");
                 }
             }
-        }, "webneo-download").start();
-    }
-
-    private String fileNameFromUrl(String url) {
-        try {
-            String path = Uri.parse(url).getLastPathSegment();
-            if (path != null && !path.trim().isEmpty()) return path;
-        } catch (Exception ignored) { }
-        return "download";
-    }
-
-    private String sanitizeFileName(String name) {
-        if (name == null || name.trim().isEmpty()) name = "webneo-file";
-        String s = name.trim().replace('/', '_').replace('\\', '_').replace(':', '_')
-                .replace('\n', '_').replace('\r', '_');
-        if (s.contains("..")) s = s.replace("..", "_");
-        return s;
+        });
+        return true;
     }
 
     private void toast(final String message) {
@@ -489,5 +396,81 @@ public class ShellActivity extends Activity {
                 Toast.makeText(ShellActivity.this, message, Toast.LENGTH_SHORT).show();
             }
         });
+    }
+
+
+    /**
+     * 取 Downloads/WebNeo 里同名的最新一条 MediaStore 记录。
+     * 同名文件会被 MediaStore 记成多行，旧实现取第一行 → 安装到的可能是上一次（旧图标）的包。
+     */
+    private Uri findLatestDownload(String name) {
+        if (Build.VERSION.SDK_INT < 29) return null;
+        String[] projection = new String[]{MediaStore.MediaColumns._ID};
+        String relPath = Environment.DIRECTORY_DOWNLOADS + "/WebNeo";
+        String[][] queries = new String[][]{
+            {MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?", name, relPath + "%"},
+            {MediaStore.MediaColumns.DISPLAY_NAME + "=?", name}
+        };
+        for (String[] q : queries) {
+            Cursor cursor = null;
+            try {
+                String[] args = q.length > 2 ? new String[]{q[1], q[2]} : new String[]{q[1]};
+                cursor = getContentResolver().query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection, q[0], args,
+                        MediaStore.MediaColumns._ID + " DESC");
+                if (cursor != null && cursor.moveToFirst()) {
+                    return ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cursor.getLong(0));
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (cursor != null) cursor.close();
+            }
+        }
+        return null;
+    }
+
+    private String writeDownload(String name, String mime, byte[] bytes) throws IOException {
+        if (Build.VERSION.SDK_INT >= 29) {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/WebNeo");
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            ContentResolver resolver = getContentResolver();
+            // 先删掉同名的旧文件：MediaStore 同名会留多行，安装时容易拿到上一次的旧包（旧图标/旧代码）
+            try {
+                resolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
+                        new String[]{name, Environment.DIRECTORY_DOWNLOADS + "/WebNeo%"});
+            } catch (Exception ignored) {
+            }
+            Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) throw new IOException("无法创建下载文件");
+            OutputStream out = null;
+            try {
+                out = resolver.openOutputStream(uri);
+                if (out == null) throw new IOException("无法写入下载文件");
+                out.write(bytes);
+                out.flush();
+            } finally {
+                if (out != null) try { out.close(); } catch (IOException ignored) { }
+            }
+            values.clear();
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            resolver.update(uri, values, null, null);
+            return "下载/WebNeo/" + name;
+        }
+        File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        if (dir == null) dir = new File(getFilesDir(), "Downloads");
+        File sub = new File(dir, "WebNeo");
+        if (!sub.exists() && !sub.mkdirs()) throw new IOException("无法创建目录");
+        File target = new File(sub, name);
+        FileOutputStream fos = new FileOutputStream(target);
+        try {
+            fos.write(bytes);
+            fos.flush();
+        } finally {
+            try { fos.close(); } catch (IOException ignored) { }
+        }
+        return target.getAbsolutePath();
     }
 }

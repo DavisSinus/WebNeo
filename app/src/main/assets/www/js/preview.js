@@ -1,0 +1,828 @@
+// WebNeo · preview builder, device simulation, console bridge & visual-editor runtime
+// The preview document is assembled in-memory: local CSS/JS files are inlined so that
+// relative links keep working inside a sandboxed iframe.
+import { esc } from './ui.js';
+import { projectHasPhp, phpEntryFor, phpAutoEntry, runPhpProject } from './php.js';
+
+/* ------------------------------ runtime scripts ------------------------------ */
+
+// Injected into <head> of every preview: forwards console output & errors to the parent.
+const RUNTIME_CONSOLE = `(function () {
+  if (window.__webneoConsole) return; window.__webneoConsole = true;
+  // 预览 iframe 是 sandbox="allow-scripts"（不透明源）：localStorage / sessionStorage / cookie 会抛 SecurityError。
+  // 给用户页面一个内存版 Storage 兜底，页面里的读写不会崩（刷新预览即清空；打包/导出后在真实环境仍是原生存储）。
+  function memStorage() {
+    var data = {}, keys = [];
+    var api = {
+      getItem: function (k) { k = String(k); return Object.prototype.hasOwnProperty.call(data, k) ? data[k] : null; },
+      setItem: function (k, v) { k = String(k); data[k] = String(v); if (keys.indexOf(k) < 0) keys.push(k); },
+      removeItem: function (k) { k = String(k); delete data[k]; var i = keys.indexOf(k); if (i >= 0) keys.splice(i, 1); },
+      clear: function () { data = {}; keys = []; },
+      key: function (i) { return keys[i] === undefined ? null : keys[i]; }
+    };
+    Object.defineProperty(api, 'length', { get: function () { return keys.length; } });
+    return api;
+  }
+  function patchStorage(name) {
+    var broken = false;
+    try { var t = window[name]; if (t) t.getItem('__webneo_probe__'); } catch (e) { broken = true; }
+    if (!broken) return;
+    try { Object.defineProperty(window, name, { value: memStorage(), configurable: true }); } catch (e) {}
+  }
+  patchStorage('localStorage');
+  patchStorage('sessionStorage');
+  try { void document.cookie; } catch (e) {
+    try { Object.defineProperty(document, 'cookie', { get: function () { return ''; }, set: function () {}, configurable: true }); } catch (e2) {}
+  }
+  function fmt(a) {
+    if (typeof a === 'string') return a;
+    if (a instanceof Error) return a.stack || (a.name + ': ' + a.message);
+    if (a === undefined) return 'undefined';
+    if (a === null) return 'null';
+    if (typeof a === 'function') return '[Function ' + (a.name || 'anonymous') + ']';
+    if (a instanceof Element) return '<' + a.tagName.toLowerCase() + (a.id ? '#' + a.id : '') + '>';
+    try { var s = JSON.stringify(a, function (k, v) { if (typeof v === 'function') return '[Function]'; if (v instanceof Node) return '<' + v.nodeName.toLowerCase() + '>'; return v; }); return s === undefined ? String(a) : s; }
+    catch (e) { return String(a); }
+  }
+  function send(level, args) {
+    try { parent.postMessage({ source: 'webneo-preview', kind: 'console', level: level, text: Array.prototype.map.call(args, fmt).join(' '), ts: Date.now() }, '*'); } catch (e) {}
+  }
+  var c = window.console || (window.console = {});
+  ['log', 'info', 'warn', 'error', 'debug'].forEach(function (k) {
+    var orig = c[k] ? c[k].bind(c) : function () {};
+    c[k] = function () { send(k === 'debug' ? 'log' : k, arguments); try { orig.apply(null, arguments); } catch (e) {} };
+  });
+  window.addEventListener('error', function (e) {
+    var msg = e.message || 'Script error';
+    if (e.filename) { var f = String(e.filename).split('/').pop().split('?')[0]; msg += '  (' + f + ':' + e.lineno + ')'; }
+    send('error', [msg]);
+  });
+  window.addEventListener('unhandledrejection', function (e) { send('error', ['Unhandled Rejection: ' + fmt(e.reason)]); });
+  function ready() { try { parent.postMessage({ source: 'webneo-preview', kind: 'ready' }, '*'); } catch (e) {} }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready); else ready();
+})();`;
+
+// Injected only in visual edit mode: element picking, overlay, DOM edit commands.
+const RUNTIME_VISUAL = `(function () {
+  if (window.__webneoVisual) return; window.__webneoVisual = true;
+
+  var idMap = new WeakMap(), elMap = new Map(), nextId = 1;
+  var selected = null;
+  var boxEl = null, labelEl = null;
+  var CONTAINER_TAGS = { DIV:1, SECTION:1, MAIN:1, HEADER:1, FOOTER:1, NAV:1, ASIDE:1, ARTICLE:1, UL:1, OL:1, FORM:1, BODY:1, FIGURE:1, DETAILS:1, BLOCKQUOTE:1 };
+  var VOID_TAGS = { IMG:1, INPUT:1, BR:1, HR:1, META:1, LINK:1, SOURCE:1, EMBED:1, AREA:1, BASE:1, COL:1, TRACK:1, WBR:1 };
+
+  function send(msg) { msg.source = 'webneo-visual'; try { parent.postMessage(msg, '*'); } catch (e) {} }
+  function idOf(el) { var id = idMap.get(el); if (!id) { id = 'e' + (nextId++); idMap.set(el, id); elMap.set(id, el); } return id; }
+
+  function cssPath(el) {
+    var parts = [];
+    while (el && el.nodeType === 1 && el !== document.documentElement) {
+      var tag = el.tagName.toLowerCase();
+      if (el.id) { parts.unshift(tag + '#' + el.id); break; }
+      var idx = 1, sib = el;
+      while ((sib = sib.previousElementSibling)) idx++;
+      parts.unshift(tag + ':nth-child(' + idx + ')');
+      el = el.parentElement;
+    }
+    return parts.join(' > ');
+  }
+
+  function describe(el) {
+    var s = el.tagName.toLowerCase();
+    if (el.id) s += '#' + el.id;
+    var cls = (el.getAttribute('class') || '').trim().split(/\\s+/).filter(Boolean).slice(0, 2);
+    if (cls.length) s += '.' + cls.join('.');
+    return s;
+  }
+
+  function rgbToHex(v) {
+    if (!v) return '';
+    var m = String(v).match(/rgba?\\((\\d+)[,\\s]+(\\d+)[,\\s]+(\\d+)(?:[,\\s/]+([\\d.]+))?\\)/);
+    if (!m) return /^#[0-9a-f]{3,8}$/i.test(v) ? v : '';
+    var a = m[4] === undefined ? 1 : parseFloat(m[4]);
+    if (a === 0) return '';
+    function h(n) { var x = parseInt(n, 10).toString(16); return x.length < 2 ? '0' + x : x; }
+    return '#' + h(m[1]) + h(m[2]) + h(m[3]);
+  }
+
+  function isContainer(el) {
+    if (!el) return false;
+    if (CONTAINER_TAGS[el.tagName]) return true;
+    return el.children.length > 0 && ['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'A', 'BUTTON', 'SPAN', 'LABEL', 'LI'].indexOf(el.tagName) < 0;
+  }
+
+  function getInfo(el) {
+    var cs = getComputedStyle(el);
+    var attrs = {};
+    for (var i = 0; i < el.attributes.length; i++) {
+      var a = el.attributes[i];
+      if (a.name.indexOf('data-webneo') === 0) continue;
+      attrs[a.name] = a.value;
+    }
+    var directText = '';
+    for (var j = 0; j < el.childNodes.length; j++) if (el.childNodes[j].nodeType === 3) directText += el.childNodes[j].textContent;
+    var r = el.getBoundingClientRect();
+    return {
+      id: idOf(el),
+      tag: el.tagName.toLowerCase(),
+      path: cssPath(el),
+      label: describe(el),
+      attrs: attrs,
+      text: el.children.length === 0 ? (el.textContent || '') : directText.trim(),
+      hasChildren: el.children.length > 0,
+      childCount: el.children.length,
+      canEditText: (el.textContent || '').trim().length > 0 || el.children.length === 0,
+      isContainer: isContainer(el),
+      isBody: el === document.body,
+      rect: { w: Math.round(r.width), h: Math.round(r.height) },
+      styles: {
+        color: rgbToHex(cs.color),
+        backgroundColor: rgbToHex(cs.backgroundColor),
+        fontSize: Math.round(parseFloat(cs.fontSize) * 10) / 10,
+        fontWeight: cs.fontWeight,
+        textAlign: cs.textAlign,
+        borderRadius: Math.round(parseFloat(cs.borderTopLeftRadius) || 0),
+        padding: Math.round(parseFloat(cs.paddingTop) || 0),
+        margin: Math.round(parseFloat(cs.marginTop) || 0),
+        gap: Math.round(parseFloat(cs.rowGap) || parseFloat(cs.columnGap) || 0),
+        display: cs.display === 'inline-flex' ? 'flex' : cs.display === 'inline-block' ? 'inline-block' : cs.display,
+        flexDirection: cs.flexDirection,
+        justifyContent: cs.justifyContent,
+        alignItems: cs.alignItems,
+        lineHeight: cs.lineHeight,
+        opacity: cs.opacity
+      }
+    };
+  }
+
+  function ensureOverlay() {
+    if (boxEl) return;
+    boxEl = document.createElement('div');
+    boxEl.setAttribute('data-webneo-ui', '1');
+    boxEl.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;border:2px solid #6c5ce7;background:rgba(108,92,231,.12);border-radius:4px;z-index:2147483646;display:none;box-sizing:border-box;box-shadow:0 0 0 1px rgba(255,255,255,.4) inset;';
+    labelEl = document.createElement('div');
+    labelEl.setAttribute('data-webneo-ui', '1');
+    labelEl.style.cssText = 'position:fixed;left:0;top:0;pointer-events:none;background:#4f46e5;color:#fff;font:700 11px/1.7 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;padding:1px 7px;border-radius:6px 6px 6px 0;z-index:2147483647;display:none;white-space:nowrap;max-width:80vw;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box;';
+    document.documentElement.appendChild(boxEl);
+    document.documentElement.appendChild(labelEl);
+  }
+
+  function updateOverlay() {
+    if (!boxEl) return;
+    if (!selected || !selected.isConnected) { boxEl.style.display = 'none'; labelEl.style.display = 'none'; return; }
+    var r = selected.getBoundingClientRect();
+    boxEl.style.display = 'block';
+    boxEl.style.left = r.left + 'px'; boxEl.style.top = r.top + 'px';
+    boxEl.style.width = Math.max(1, r.width) + 'px'; boxEl.style.height = Math.max(1, r.height) + 'px';
+    labelEl.style.display = 'block';
+    labelEl.textContent = describe(selected);
+    var lw = Math.min(labelEl.scrollWidth || 80, window.innerWidth - 8);
+    var top = r.top - 22;
+    if (top < 2) top = r.top + 2;
+    var left = Math.min(Math.max(2, r.left), Math.max(2, window.innerWidth - lw - 2));
+    labelEl.style.left = left + 'px'; labelEl.style.top = top + 'px';
+  }
+  (function loop() { updateOverlay(); requestAnimationFrame(loop); })();
+
+  var bodyTimer = null;
+  function scheduleBody(reason) {
+    clearTimeout(bodyTimer);
+    bodyTimer = setTimeout(function () { send({ kind: 'body', html: cleanBodyHTML(), reason: reason || 'edit' }); }, 90);
+  }
+
+  function cleanBodyHTML() {
+    var clone = document.body.cloneNode(true);
+    var stale = clone.querySelectorAll('[data-webneo-ui]');
+    for (var i = 0; i < stale.length; i++) stale[i].remove();
+    var editable = clone.querySelectorAll('[contenteditable]');
+    for (var j = 0; j < editable.length; j++) editable[j].removeAttribute('contenteditable');
+    var all = clone.querySelectorAll('*');
+    for (var k = 0; k < all.length; k++) {
+      var n = all[k];
+      if (n.tagName === 'STYLE' && n.hasAttribute('data-webneo-inline')) {
+        var link = document.createElement('link');
+        link.setAttribute('rel', 'stylesheet');
+        link.setAttribute('href', n.getAttribute('data-webneo-inline'));
+        n.parentNode.replaceChild(link, n);
+      } else if (n.tagName === 'SCRIPT' && n.hasAttribute('data-webneo-inline')) {
+        var s = document.createElement('script');
+        var src = n.getAttribute('data-webneo-inline');
+        s.setAttribute('src', src);
+        if (n.getAttribute('type')) s.setAttribute('type', n.getAttribute('type'));
+        n.parentNode.replaceChild(s, n);
+      }
+    }
+    return clone.innerHTML;
+  }
+
+  function select(el, silent) {
+    ensureOverlay();
+    selected = el || null;
+    updateOverlay();
+    if (selected && !silent) send({ kind: 'select', info: getInfo(selected) });
+  }
+
+  function sendInfo(el) {
+    if (el) send({ kind: 'select', info: getInfo(el) });
+  }
+
+  function afterStyleOrAttr(el, reselect) {
+    updateOverlay();
+    scheduleBody('edit');
+    if (reselect) sendInfo(el);
+  }
+
+  // ---- Picking ----
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (!(t instanceof Element)) return;
+    if (t.closest('[data-webneo-ui]')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    // 点到页面空白处（body / html 本体）→ 取消选中，通知父页面收起对象调整台
+    if (t === document.body || t === document.documentElement) {
+      select(null);
+      send({ kind: 'deselect' });
+      return;
+    }
+    select(t);
+    setTimeout(function () { try { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); } catch (err) {} }, 0);
+  }, true);
+  document.addEventListener('submit', function (e) { e.preventDefault(); e.stopPropagation(); }, true);
+  document.addEventListener('auxclick', function (e) { e.preventDefault(); e.stopPropagation(); }, true);
+
+  function insertHtml(el, html, position) {
+    var tpl = document.createElement('template');
+    tpl.innerHTML = String(html).trim();
+    var node = tpl.content.firstElementChild;
+    if (!node) return null;
+    if (!el || el === document.body) { document.body.appendChild(node); return node; }
+    if (position === 'inside' && isContainer(el)) { el.appendChild(node); return node; }
+    if (el.parentNode) { el.parentNode.insertBefore(node, el.nextSibling); return node; }
+    document.body.appendChild(node);
+    return node;
+  }
+
+  window.addEventListener('message', function (e) {
+    var m = e.data;
+    if (!m || m.source !== 'webneo-parent') return;
+    var el = m.id ? elMap.get(m.id) : selected;
+    switch (m.cmd) {
+      case 'select': if (el) select(el, true); break;
+      case 'selectRoot': select(document.body); break;
+      case 'parent': if (selected && selected.parentElement) select(selected.parentElement === document.documentElement ? document.body : selected.parentElement); break;
+      case 'deselect': selected = null; updateOverlay(); break;
+      case 'setStyle':
+        if (!el) return;
+        if (m.value === '' || m.value === null || m.value === undefined) el.style.removeProperty(m.prop); else el.style.setProperty(m.prop, m.value);
+        afterStyleOrAttr(el, false);
+        break;
+      case 'setStyles':
+        if (!el) return;
+        for (var k in m.styles) { if (!m.styles[k]) el.style.removeProperty(k); else el.style.setProperty(k, m.styles[k]); }
+        afterStyleOrAttr(el, false);
+        break;
+      case 'setText':
+        if (!el || el === document.body) return;
+        el.textContent = m.text;
+        afterStyleOrAttr(el, true);
+        break;
+      case 'setAttr':
+        if (!el) return;
+        if (m.value === '' || m.value === null) el.removeAttribute(m.name); else el.setAttribute(m.name, m.value);
+        afterStyleOrAttr(el, true);
+        break;
+      case 'removeAttr':
+        if (!el) return;
+        el.removeAttribute(m.name);
+        afterStyleOrAttr(el, true);
+        break;
+      case 'insert': {
+        var node = insertHtml(el, m.html, m.position || 'inside');
+        if (node) { select(node); scheduleBody('structure'); sendInfo(node); }
+        break;
+      }
+      case 'duplicate': {
+        if (!el || el === document.body || !el.parentNode) return;
+        var clone = el.cloneNode(true);
+        el.parentNode.insertBefore(clone, el.nextSibling);
+        select(clone); scheduleBody('structure'); sendInfo(clone);
+        break;
+      }
+      case 'delete': {
+        if (!el || el === document.body || !el.parentNode) return;
+        var parent = el.parentElement || document.body;
+        el.remove();
+        select(parent); scheduleBody('structure'); sendInfo(parent);
+        break;
+      }
+      case 'move': {
+        if (!el || el === document.body) return;
+        var sib = m.dir === 'up' ? el.previousElementSibling : el.nextElementSibling;
+        if (!sib) return;
+        var p = el.parentNode;
+        if (m.dir === 'up') p.insertBefore(el, sib); else p.insertBefore(sib, el);
+        select(el); scheduleBody('structure'); sendInfo(el);
+        break;
+      }
+      case 'restore': {
+        document.body.innerHTML = m.html;
+        idMap = new WeakMap(); elMap = new Map(); selected = null;
+        updateOverlay();
+        send({ kind: 'restored' });
+        send({ kind: 'body', html: cleanBodyHTML(), reason: 'restore' });
+        break;
+      }
+      case 'getBody': send({ kind: 'body', html: cleanBodyHTML(), reason: 'request' }); break;
+      case 'blur': try { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); } catch (err2) {} break;
+    }
+  });
+
+  function announce() {
+    send({ kind: 'visual-ready' });
+    send({ kind: 'body', html: cleanBodyHTML(), reason: 'init' });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', announce); else setTimeout(announce, 0);
+})();`;
+
+// Injected into PHP previews: same-project links and form submits are routed back to the parent,
+// which executes the target .php script in the PHP runtime and re-renders the iframe.
+function phpNavRuntime(currentPath) {
+  const cur = JSON.stringify(String(currentPath || ''));
+  return `(function () {
+  if (window.__webneoPhpNav) return; window.__webneoPhpNav = true;
+  var current = ${cur} || 'index.php';
+  function send(msg) { try { parent.postMessage(Object.assign({ source: 'webneo-preview' }, msg), '*'); } catch (e) {} }
+  function resolve(href) {
+    try {
+      var u = new URL(String(href), 'https://webneo.local/' + current.replace(/^\\/+/, ''));
+      if (u.host !== 'webneo.local') return { external: u.href };
+      return { url: u.pathname + u.search };
+    } catch (e) { return null; }
+  }
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    if (a.target === '_blank' || a.hasAttribute('download')) return;
+    var href = a.getAttribute('href') || '';
+    if (!href || href.charAt(0) === '#' || /^(mailto|tel|javascript|blob|data):/i.test(href)) return;
+    var r = resolve(href);
+    if (!r) return;
+    e.preventDefault();
+    if (r.external) { send({ kind: 'php-external', url: r.external }); return; }
+    send({ kind: 'php-request', method: 'GET', url: r.url });
+  }, true);
+  document.addEventListener('submit', function (e) {
+    var form = e.target;
+    if (!form || form.tagName !== 'FORM') return;
+    e.preventDefault();
+    var method = String(form.getAttribute('method') || 'GET').toUpperCase();
+    var action = form.getAttribute('action') || '';
+    var r = resolve(action || current);
+    if (!r || r.external) { send({ kind: 'php-external', url: r && r.external ? r.external : action }); return; }
+    var body = {};
+    try {
+      var fd = new FormData(form);
+      fd.forEach(function (v, k) {
+        if (typeof v !== 'string') return;
+        if (k.indexOf('[]') > -1) { var key = k.slice(0, -2); if (!Array.isArray(body[key])) body[key] = []; body[key].push(v); return; }
+        if (k in body) { if (!Array.isArray(body[k])) body[k] = [body[k]]; body[k].push(v); } else body[k] = v;
+      });
+    } catch (err) {}
+    var url = r.url;
+    if (method === 'GET') {
+      var qs = Object.keys(body).map(function (k) {
+        var v = body[k];
+        if (Array.isArray(v)) return v.map(function (x) { return encodeURIComponent(k + '[]') + '=' + encodeURIComponent(x); }).join('&');
+        return encodeURIComponent(k) + '=' + encodeURIComponent(v);
+      }).join('&');
+      if (qs) url += (url.indexOf('?') >= 0 ? '&' : '?') + qs;
+      body = {};
+    }
+    send({ kind: 'php-request', method: method, url: url, body: body });
+  }, true);
+})();`;
+}
+
+function phpRuntimeErrorHtml(title, detail) {
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title><style>
+html,body{height:100%}body{margin:0;display:grid;place-items:center;background:#faf9ff;color:#49454f;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+.box{max-width:560px;padding:22px 20px;text-align:center}.ic{font-size:38px;color:#1E8FFF;margin-bottom:8px;font-weight:700}
+h1{margin:0 0 8px;font-size:17px}p{margin:0 0 10px;font-size:13.5px;line-height:1.6;color:#6b6880}
+pre{text-align:left;margin:0;padding:10px 12px;border-radius:10px;background:#f1f0f8;color:#6b1f1f;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-all;max-height:180px;overflow:auto}
+</style></head><body><div class="box"><div class="ic">PHP</div><h1>${esc(title)}</h1><p>${esc(detail).split('\n').map((l) => esc(l)).join('<br>')}</p></div></body></html>`;
+}
+
+export const RUNTIME_SOURCES = { console: RUNTIME_CONSOLE, visual: RUNTIME_VISUAL };
+
+/* ------------------------------ project → preview HTML ------------------------------ */
+
+function normalizeRef(ref) {
+  if (!ref) return '';
+  let r = String(ref).trim();
+  r = r.replace(/^\.\//, '').replace(/^\/+/, '');
+  r = r.split('#')[0].split('?')[0];
+  try { r = decodeURIComponent(r); } catch { /* keep */ }
+  return r;
+}
+
+function dirOf(path) {
+  const p = String(path || '');
+  const i = p.lastIndexOf('/');
+  return i < 0 ? '' : p.slice(0, i);
+}
+
+/**
+ * Resolve an asset reference against the directory of the html that references it,
+ * so entries nested in a subfolder (e.g. WebApp projects: native/index.html) can use
+ * plain relative paths like "styles.css".
+ */
+function resolveRef(rawRef, baseDir = '') {
+  if (!rawRef) return '';
+  const ref = String(rawRef).trim();
+  if (!ref || ref.startsWith('#')) return '';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(ref) || ref.startsWith('//')) return ref; // absolute / data: / remote
+  const rel = normalizeRef(ref.replace(/^\/+/, ''));
+  if (!rel) return '';
+  if (!baseDir) return rel;
+  const parts = baseDir.split('/').filter(Boolean);
+  for (const seg of rel.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') parts.pop();
+    else parts.push(seg);
+  }
+  return parts.join('/');
+}
+
+/** Parse the entry HTML and inline local <link>/<script src> files from the project. */
+export function buildDoc(project, htmlPath, sourceOverride) {
+  const files = project.files || {};
+  const path = htmlPath && files[htmlPath] !== undefined ? htmlPath : (project.entry || 'index.html');
+  const fallbackSource = typeof sourceOverride === 'string'
+    ? sourceOverride
+    : (files[path] ?? '<!DOCTYPE html><html><head><meta charset="utf-8"><title>空页面</title></head><body></body></html>');
+  const source = fallbackSource;
+  const doc = new DOMParser().parseFromString(source, 'text/html');
+  if (!doc.head) doc.documentElement.insertBefore(doc.createElement('head'), doc.body || null);
+  // ensure charset so Chinese text renders even in srcdoc
+  if (!doc.head.querySelector('meta[charset]')) {
+    const meta = doc.createElement('meta');
+    meta.setAttribute('charset', 'utf-8');
+    doc.head.insertBefore(meta, doc.head.firstChild);
+  }
+  const baseDir = dirOf(path);
+  const lookup = (raw) => {
+    const direct = resolveRef(raw, baseDir);
+    if (direct && files[direct] !== undefined) return direct;
+    const rootRel = resolveRef(raw, '');
+    return rootRel && files[rootRel] !== undefined ? rootRel : '';
+  };
+  doc.querySelectorAll('link[rel~="stylesheet"][href]').forEach((link) => {
+    const ref = lookup(link.getAttribute('href'));
+    if (ref && files[ref] !== undefined) {
+      const style = doc.createElement('style');
+      style.setAttribute('data-webneo-inline', ref);
+      style.textContent = files[ref];
+      link.replaceWith(style);
+    }
+  });
+  doc.querySelectorAll('script[src]').forEach((script) => {
+    const raw = script.getAttribute('src');
+    const ref = lookup(raw);
+    if (ref && files[ref] !== undefined) {
+      const s = doc.createElement('script');
+      s.setAttribute('data-webneo-inline', ref);
+      if (script.getAttribute('type')) s.setAttribute('type', script.getAttribute('type'));
+      s.textContent = files[ref];
+      script.replaceWith(s);
+    }
+  });
+  return { doc, path };
+}
+
+function appendRuntime(doc, source) {
+  const s = doc.createElement('script');
+  s.setAttribute('data-webneo-runtime', '1');
+  s.textContent = source;
+  doc.head.appendChild(s);
+}
+
+/* ------------------------------ device profiles (三端适配) ------------------------------ */
+
+/**
+ * 三端档案：尺寸 + UA + 浏览模式（视口 / 指针类型）。
+ * 用于「三端适配效果」弹层：切到电脑时把 UA 和浏览模式一起切成桌面。
+ */
+export const DEVICE_PROFILES = {
+  phone: {
+    key: 'phone', label: '手机', w: 390, h: 844,
+    ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+    platform: 'iPhone', vendor: 'Apple Computer, Inc.', touch: 5, mobile: true,
+    mode: 'mobile', modeLabel: '手机 UA · 移动视口',
+  },
+  tablet: {
+    key: 'tablet', label: '平板', w: 768, h: 1024,
+    ua: 'Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+    platform: 'iPad', vendor: 'Apple Computer, Inc.', touch: 5, mobile: true,
+    mode: 'tablet', modeLabel: '平板 UA · 768 视口',
+  },
+  desktop: {
+    key: 'desktop', label: '电脑', w: 1280, h: 800,
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    platform: 'Win32', vendor: 'Google Inc.', touch: 0, mobile: false,
+    mode: 'desktop', modeLabel: '电脑 UA · 桌面浏览模式',
+  },
+};
+
+/** 注入到预览文档最前面的设备模拟脚本：UA / platform / touch / 指针媒体查询 + 设备标记。 */
+function deviceRuntime(profile) {
+  const p = JSON.stringify(profile).replace(/</g, '\\u003c');
+  return `(function () {
+  if (window.__webneoDevice) return; window.__webneoDevice = true;
+  var p = ${p};
+  try { document.documentElement.setAttribute('data-webneo-device', p.key); } catch (e) {}
+  function spoof(obj, key, value) {
+    try { Object.defineProperty(obj, key, { get: function () { return value; }, configurable: true }); } catch (e) {}
+  }
+  spoof(Navigator.prototype, 'userAgent', p.ua);
+  spoof(Navigator.prototype, 'appVersion', String(p.ua).replace(/^Mozilla\\//, ''));
+  spoof(Navigator.prototype, 'platform', p.platform);
+  spoof(Navigator.prototype, 'vendor', p.vendor);
+  spoof(Navigator.prototype, 'maxTouchPoints', p.touch);
+  try { if (navigator.userAgentData) spoof(Navigator.prototype, 'userAgentData', { mobile: !!p.mobile, platform: p.platform === 'Win32' ? 'Windows' : p.label, brands: navigator.userAgentData.brands || [] }); } catch (e) {}
+  try {
+    var origMM = window.matchMedia ? window.matchMedia.bind(window) : null;
+    if (origMM) {
+      window.matchMedia = function (q) {
+        var s = String(q || '').toLowerCase();
+        var m = origMM(q);
+        var mobile = !!p.mobile;
+        var replace = null;
+        if (/pointer\\s*:\\s*coarse/.test(s)) replace = mobile;
+        else if (/pointer\\s*:\\s*fine/.test(s)) replace = !mobile;
+        else if (/hover\\s*:\\s*none/.test(s)) replace = mobile;
+        else if (/hover\\s*:\\s*hover/.test(s)) replace = !mobile;
+        if (replace !== null) spoof(m, 'matches', replace);
+        return m;
+      };
+    }
+  } catch (e) {}
+})();`;
+}
+
+/** Rewrite viewport + inject UA/browse-mode runtime for a device profile. */
+function applyDeviceProfile(doc, profile) {
+  if (!doc.head) doc.head = doc.documentElement.appendChild(doc.createElement('head'));
+  // 浏览模式：手机 / 平板 / 电脑各自固定布局视口宽度（电脑 = 1280 桌面模式）
+  doc.querySelectorAll('meta[name="viewport"]').forEach((m) => m.remove());
+  const script = doc.createElement('script');
+  script.setAttribute('data-webneo-device-runtime', profile.key);
+  script.textContent = deviceRuntime(profile);
+  doc.head.insertBefore(script, doc.head.firstChild);
+  const meta = doc.createElement('meta');
+  meta.setAttribute('name', 'viewport');
+  meta.setAttribute('content', `width=${profile.w}, initial-scale=1`);
+  meta.setAttribute('data-webneo-device-viewport', profile.key);
+  doc.head.insertBefore(meta, script.nextSibling);
+}
+
+/**
+ * Build the HTML string shown in preview iframes.
+ * opts: { mode: 'preview'|'visual'|'export', htmlPath, transforms: [fn(html, ctx) => html], device: 'phone'|'tablet'|'desktop' }
+ */
+/**
+ * Decide whether this render executes PHP and which script to run. Works for both project types
+ * (纯 Web 项目 and WebApp 项目's native/ source dir):
+ *  - project entry is a .php file → PHP runtime runs it;
+ *  - an index.php sits next to the entry (root index.php / native/index.php) → auto-promoted;
+ *  - project has .php files and no HTML page at all → first .php file is auto-promoted;
+ *  - client-side navigation inside a PHP preview (opts.phpRequest) → that script;
+ *  - otherwise (html entry, php files only as helpers) → plain HTML preview + console hint.
+ */
+export function phpPreviewTarget(project, opts = {}) {
+  if (!projectHasPhp(project)) return '';
+  if (opts.phpRequest && opts.phpRequest.url) return String(opts.phpRequest.url);
+  const files = project.files || {};
+  const auto = phpAutoEntry(project);
+  if (auto) return auto;
+  if (project.entry && /\.php$/i.test(project.entry) && files[project.entry] !== undefined) return project.entry;
+  const hasHtml = Object.keys(files).some((f) => /\.html?$/i.test(f));
+  if (!hasHtml) return phpEntryFor(project);
+  return '';
+}
+
+/**
+ * Build the HTML string shown in preview iframes.
+ * opts: { mode: 'preview'|'visual'|'export', htmlPath, transforms: [fn(html, ctx) => html], device: 'phone'|'tablet'|'desktop',
+ *         phpRequest?: { method, url, body } }
+ */
+export async function buildPreviewHtml(project, opts = {}) {
+  const mode = opts.mode || 'preview';
+  let sourceOverride;
+  let phpInfo = null;
+  const phpTarget = phpPreviewTarget(project, opts);
+  if (phpTarget) {
+    const req = opts.phpRequest || {};
+    try {
+      const res = await runPhpProject(project, {
+        path: phpTarget,
+        method: req.method || 'GET',
+        body: req.body || {},
+        port: project.port,
+      });
+      sourceOverride = res.html || '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body></body></html>';
+      phpInfo = {
+        path: res.path, method: res.method, exitCode: res.exitCode, errors: res.errors,
+        fatal: res.exitCode !== 0 && !res.errors,
+        usedRuntime: true,
+      };
+    } catch (e) {
+      const msg = e && e.message ? e.message : String(e);
+      console.warn('[WebNeo] PHP runtime failed:', e);
+      try { opts.onPhpInfo?.({ error: msg, usedRuntime: false }); } catch { /* ignore */ }
+      return phpRuntimeErrorHtml('PHP 运行时不可用', msg);
+    }
+  }
+
+  const { doc } = buildDoc(project, phpInfo ? phpInfo.path : (opts.htmlPath || undefined), sourceOverride);
+  if (phpInfo) {
+    // PHP preview: route links/forms back to the PHP runtime (visual editing is disabled for PHP)
+    appendRuntime(doc, phpNavRuntime(phpInfo.path));
+    const s = doc.createElement('script');
+    s.setAttribute('data-webneo-runtime', '1');
+    s.textContent = `window.__WEBNEO_PHP__ = ${JSON.stringify({ path: phpInfo.path, method: phpInfo.method, exitCode: phpInfo.exitCode })};`;
+    doc.head.appendChild(s);
+  }
+  if (opts.device && DEVICE_PROFILES[opts.device] && mode !== 'export' && mode !== 'visual') {
+    applyDeviceProfile(doc, DEVICE_PROFILES[opts.device]);
+  }
+  if (mode !== 'export') {
+    appendRuntime(doc, RUNTIME_CONSOLE);
+    if (mode === 'visual' && !phpInfo) appendRuntime(doc, RUNTIME_VISUAL);
+  }
+  let html = '<!DOCTYPE html>\n' + doc.documentElement.outerHTML;
+  if (mode !== 'visual' && Array.isArray(opts.transforms)) {
+    for (const fn of opts.transforms) {
+      try {
+        // transforms 可能是同步函数，也可能来自沙箱插件的异步 RPC
+        const out = await fn(html, { project, mode });
+        if (typeof out === 'string') html = out;
+      } catch (e) { console.warn('[WebNeo] preview transform failed:', e); }
+    }
+  }
+  if (phpInfo) {
+    try { opts.onPhpInfo?.(phpInfo); } catch { /* listener errors must not break preview */ }
+  }
+  return html;
+}
+
+/** Inline all local assets into one self-contained HTML file (used by "export single HTML"). */
+export function buildStandaloneHtml(project, htmlPath) {
+  return buildPreviewHtml(project, { mode: 'export', htmlPath });
+}
+
+/** Write visual-edited body HTML back into the HTML source file (keeps head/scripts untouched). */
+export function patchHtmlBody(sourceHtml, bodyInnerHtml) {
+  const doc = new DOMParser().parseFromString(sourceHtml || '<!DOCTYPE html><html><head></head><body></body></html>', 'text/html');
+  if (!doc.body) return sourceHtml;
+  doc.body.innerHTML = bodyInnerHtml || '';
+  const dt = doc.doctype ? `<!DOCTYPE ${doc.doctype.name}>` : '<!DOCTYPE html>';
+  return dt + '\n' + doc.documentElement.outerHTML;
+}
+
+/* ------------------------------ device simulation ------------------------------ */
+
+export const DEVICES = {
+  phone: { key: 'phone', w: 390, h: 844, label: '手机', cls: 'is-phone' },
+  tablet: { key: 'tablet', w: 768, h: 1024, label: '平板', cls: 'is-tablet' },
+  desktop: { key: 'desktop', w: 1280, h: 800, label: '桌面', cls: 'is-desktop' },
+};
+
+/** Position & scale a device frame inside a stage. Returns actual width/height/scale. */
+export function fitDevice(stageEl, wrapEl, device) {
+  const sw = stageEl.clientWidth || 360;
+  const sh = stageEl.clientHeight || 500;
+  const chrome = wrapEl.querySelector('.device-chrome');
+  let w, h, scale = 1;
+  wrapEl.classList.remove('is-phone', 'is-tablet', 'is-desktop');
+  wrapEl.classList.add(device.cls);
+  if (device.key === 'desktop') {
+    w = Math.max(300, sw - 20); h = Math.max(200, sh - 20);
+  } else {
+    w = device.w; h = device.h;
+    scale = Math.min(1, (sw - 20) / w, (sh - 20) / h);
+  }
+  wrapEl.style.width = w + 'px';
+  wrapEl.style.height = h + 'px';
+  wrapEl.style.transform = `translate(-50%, -50%) scale(${scale})`;
+  if (chrome) { chrome.style.width = w + 'px'; chrome.style.height = h + 'px'; }
+  return { w, h, scale };
+}
+
+/* ------------------------------ preview host ------------------------------ */
+
+export class PreviewHost {
+  /**
+   * @param {HTMLIFrameElement} iframe
+   * @param {{ name?: string, onConsole?: Function, onReady?: Function, onBody?: Function }} opts
+   */
+  constructor(iframe, opts = {}) {
+    this.iframe = iframe;
+    this.name = opts.name || 'preview';
+    this.onConsole = opts.onConsole;
+    this.onReady = opts.onReady;
+    this.onBody = opts.onBody;
+    this.onVisualReady = opts.onVisualReady;
+    this.onSelect = opts.onSelect;
+    this.onDeselect = opts.onDeselect;
+    this.onRestored = opts.onRestored;
+    this.onPhpLoading = opts.onPhpLoading;
+    this.onPhpLoaded = opts.onPhpLoaded;
+    this.logs = [];
+    this._onMessage = this._handleMessage.bind(this);
+    window.addEventListener('message', this._onMessage);
+    this.loaded = false;
+  }
+
+  dispose() {
+    window.removeEventListener('message', this._onMessage);
+  }
+
+  _handleMessage(e) {
+    if (e.source !== this.iframe.contentWindow) return;
+    const m = e.data;
+    if (!m || typeof m !== 'object') return;
+    if (m.source === 'webneo-preview') {
+      if (m.kind === 'php-request') {
+        if (this._project) {
+          const next = { ...(this._opts || {}), phpRequest: { method: m.method || 'GET', url: m.url || '', body: m.body || {} } };
+          this.render(this._project, next);
+        }
+        return;
+      }
+      if (m.kind === 'php-external') {
+        this.onConsole?.('warn', `[PHP] 已阻止跳转到站外地址：${m.url}`);
+        return;
+      }
+      if (m.kind === 'console') {
+        this.logs.push({ level: m.level, text: m.text, ts: m.ts || Date.now() });
+        if (this.logs.length > 300) this.logs.shift();
+        this.onConsole?.(m.level, m.text, this.name);
+      } else if (m.kind === 'ready') {
+        this.loaded = true;
+        this.onReady?.(this.name);
+      }
+    } else if (m.source === 'webneo-visual') {
+      if (m.kind === 'select') this.onSelect?.(m.info);
+      else if (m.kind === 'deselect') { this.onDeselect?.(); }
+      else if (m.kind === 'body') this.onBody?.(m.html, m.reason);
+      else if (m.kind === 'visual-ready') this.onVisualReady?.();
+      else if (m.kind === 'restored') this.onRestored?.();
+    }
+  }
+
+  async render(project, opts = {}) {
+    const seq = (this._seq = (this._seq || 0) + 1);
+    this._project = project;
+    this._opts = opts;
+    this._url = '';
+    const phpTarget = phpPreviewTarget(project, opts);
+    if (phpTarget) {
+      try { this.onPhpLoading?.({ target: phpTarget, request: opts.phpRequest || null, name: this.name }); } catch { /* */ }
+    }
+    let html;
+    try {
+      html = await buildPreviewHtml(project, opts);
+    } catch (e) {
+      if (seq === this._seq && phpTarget) { try { this.onPhpLoaded?.({ target: phpTarget, error: e }); } catch { /* */ } }
+      throw e;
+    }
+    if (seq !== this._seq) return html;   // a newer render superseded this one
+    if (phpTarget) { try { this.onPhpLoaded?.({ target: phpTarget }); } catch { /* */ } }
+    this.logs = [];
+    this.loaded = false;
+    if (this.iframe.hasAttribute('src')) this.iframe.removeAttribute('src');
+    this.iframe.srcdoc = html;
+    return html;
+  }
+
+  /** Load a real URL into the preview iframe (used by native port forwarding: /__port/<p>/). */
+  loadUrl(url) {
+    this._seq = (this._seq || 0) + 1;
+    this._url = url;
+    this.logs = [];
+    this.loaded = false;
+    this.iframe.removeAttribute('srcdoc');
+    this.iframe.src = url;
+  }
+
+  post(msg) {
+    try { this.iframe.contentWindow?.postMessage({ source: 'webneo-parent', ...msg }, '*'); } catch { /* */ }
+  }
+}
+
+/** Small helper for empty preview placeholder. */
+export function emptyPreviewHtml(message = '这个项目还没有可预览的 HTML 文件') {
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:-apple-system,"PingFang SC",sans-serif;background:#faf9ff;color:#6b6880}p{margin:0;font-size:14px;padding:0 20px;text-align:center}</style></head><body><p>${esc(message)}</p></body></html>`;
+}

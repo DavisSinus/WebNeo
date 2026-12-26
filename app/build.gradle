@@ -1,0 +1,39 @@
+// WebNeo app module — native host shell + bundled web IDE (assets/www).
+// Pure Android framework (android.app.Activity, WebView, org.json): no AndroidX / Kotlin needed.
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'io.sinus.webneo'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'io.sinus.webneo'
+        minSdk 24
+        targetSdk 34
+        // keep in sync with app/src/main/AndroidManifest.xml (used by tools/build_android.sh)
+        versionCode 9
+        versionName 'Beta3'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    // assets/www is served by MainActivity from the virtual https://webneo.local origin;
+    // do not compress already-compressed Monaco / APK template payloads.
+    androidResources {
+        noCompress 'apk'
+    }
+}
+
+dependencies {
+}

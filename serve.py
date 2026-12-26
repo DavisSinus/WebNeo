@@ -4,6 +4,7 @@
   python3 serve.py            # 默认 http://localhost:5173
   python3 serve.py 8080       # 指定端口
 特点：补齐 .webmanifest / .js 的 MIME、禁用缓存（开发时改代码立即生效）、监听 0.0.0.0 方便同一 Wi-Fi 下的手机访问。
+站点根目录：app/src/main/assets/www（与 APK 内置页面一致）
 """
 import http.server
 import os
@@ -20,7 +21,10 @@ mimetypes.add_type('application/json', '.json')
 mimetypes.add_type('application/vnd.android.package-archive', '.apk')
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-os.chdir(ROOT)
+# WebNeo 现在是原生 Android 工程：前端 IDE 核心位于 app/src/main/assets/www，
+# 本地开发服务器直接把它当作站点根目录。
+WEB_ROOT = os.path.join(ROOT, 'app', 'src', 'main', 'assets', 'www')
+os.chdir(WEB_ROOT if os.path.isdir(WEB_ROOT) else ROOT)
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 5173
 
@@ -40,6 +44,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+        # 跨源隔离：内置 PHP 8.4 运行时（php-wasm）需要 SharedArrayBuffer；credentialless 不拦截预览里的外链资源
+        self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
+        self.send_header('Cross-Origin-Embedder-Policy', 'credentialless')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
         super().end_headers()
 
     def log_message(self, fmt, *args):  # 安静一点，只显示错误

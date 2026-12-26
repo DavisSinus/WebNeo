@@ -10,7 +10,7 @@ ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 BT="$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)"
 ANDROID_JAR="$(ls "$ANDROID_HOME"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1)"
 AAPT2="$BT/aapt2"; D8="$BT/d8"
-OUT="${1:-$ROOT/vendor/apk-shell/shell.apk}"
+OUT="${1:-$ROOT/app/src/main/assets/www/vendor/apk-shell/shell.apk}"
 B="$(mktemp -d /tmp/webneo-shell.XXXXXX)"
 trap 'rm -rf "$B"' EXIT
 mkdir -p "$B/gen" "$B/classes" "$B/dex" "$(dirname "$OUT")"

@@ -1,1 +1,13 @@
-/build
+# build outputs / OS noise
+.DS_Store
+__pycache__/
+*.pyc
+build/
+.gradle/
+local.properties
+app/build/
+*.idsig
+# never commit signing material
+android/*.jks
+*.jks
+*.keystore

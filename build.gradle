@@ -1,0 +1,5 @@
+// Root build file. The app module has no third-party dependencies: only the Android framework
+// and org.json (bundled with android.jar), so nothing is fetched besides the Android Gradle Plugin.
+plugins {
+    id 'com.android.application' version '7.4.2' apply false
+}
