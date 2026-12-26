@@ -62,6 +62,36 @@ const RUNTIME_CONSOLE = `(function () {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready); else ready();
 })();`;
 
+// Injected into every non-export preview: reject navigation to the app shell (https://webneo.local/).
+const RUNTIME_NAV_GUARD = `(function () {
+  if (window.__webneoNavGuard) return; window.__webneoNavGuard = true;
+  function send(url) { try { parent.postMessage({ source: 'webneo-preview', kind: 'blocked-nav', url: String(url) }, '*'); } catch (e) {} }
+  function blocked(u) { return !!(u && u.host === 'webneo.local'); }
+  function checkLink(e) {
+    if (e.defaultPrevented) return;
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    if (a.target === '_blank' || a.hasAttribute('download')) return;
+    var href = a.getAttribute('href') || '';
+    if (!href || href.charAt(0) === '#' || /^(mailto|tel|javascript|blob|data):/i.test(href)) return;
+    var u; try { u = new URL(href, document.baseURI || location.href); } catch (err) { return; }
+    if (!blocked(u)) return;
+    e.preventDefault(); e.stopPropagation();
+    send(u.href);
+  }
+  document.addEventListener('click', checkLink, true);
+  document.addEventListener('submit', function (e) {
+    if (e.defaultPrevented) return;
+    var f = e.target;
+    if (!f || f.tagName !== 'FORM') return;
+    var action = f.getAttribute('action') || '';
+    var u; try { u = new URL(action || document.baseURI, document.baseURI || location.href); } catch (err) { return; }
+    if (!blocked(u)) return;
+    e.preventDefault(); e.stopPropagation();
+    send(u.href);
+  }, true);
+})();`;
+
 // Injected only in visual edit mode: element picking, overlay, DOM edit commands.
 const RUNTIME_VISUAL = `(function () {
   if (window.__webneoVisual) return; window.__webneoVisual = true;
@@ -120,6 +150,10 @@ const RUNTIME_VISUAL = `(function () {
       if (a.name.indexOf('data-webneo') === 0) continue;
       attrs[a.name] = a.value;
     }
+    ['src', 'srcset', 'poster'].forEach(function (attr) {
+      var orig = el.getAttribute('data-webneo-orig-' + attr);
+      if (orig !== null) attrs[attr] = orig;
+    });
     var directText = '';
     for (var j = 0; j < el.childNodes.length; j++) if (el.childNodes[j].nodeType === 3) directText += el.childNodes[j].textContent;
     var r = el.getBoundingClientRect();
@@ -136,23 +170,48 @@ const RUNTIME_VISUAL = `(function () {
       isContainer: isContainer(el),
       isBody: el === document.body,
       rect: { w: Math.round(r.width), h: Math.round(r.height) },
-      styles: {
-        color: rgbToHex(cs.color),
-        backgroundColor: rgbToHex(cs.backgroundColor),
-        fontSize: Math.round(parseFloat(cs.fontSize) * 10) / 10,
-        fontWeight: cs.fontWeight,
-        textAlign: cs.textAlign,
-        borderRadius: Math.round(parseFloat(cs.borderTopLeftRadius) || 0),
-        padding: Math.round(parseFloat(cs.paddingTop) || 0),
-        margin: Math.round(parseFloat(cs.marginTop) || 0),
-        gap: Math.round(parseFloat(cs.rowGap) || parseFloat(cs.columnGap) || 0),
-        display: cs.display === 'inline-flex' ? 'flex' : cs.display === 'inline-block' ? 'inline-block' : cs.display,
-        flexDirection: cs.flexDirection,
-        justifyContent: cs.justifyContent,
-        alignItems: cs.alignItems,
-        lineHeight: cs.lineHeight,
-        opacity: cs.opacity
-      }
+      styles: (function () {
+        function px(v) { var n = parseFloat(v); return isNaN(n) ? 0 : Math.round(n * 10) / 10; }
+        function optPx(v) { var n = parseFloat(v); return (isNaN(n) || v === 'auto' || v === 'none' || v === 'normal') ? '' : Math.round(n * 10) / 10; }
+        return {
+          color: rgbToHex(cs.color),
+          backgroundColor: rgbToHex(cs.backgroundColor),
+          fontSize: px(cs.fontSize),
+          fontWeight: cs.fontWeight,
+          textAlign: cs.textAlign,
+          lineHeight: optPx(cs.lineHeight),
+          letterSpacing: optPx(cs.letterSpacing),
+          width: optPx(cs.width),
+          height: optPx(cs.height),
+          minWidth: optPx(cs.minWidth),
+          minHeight: optPx(cs.minHeight),
+          maxWidth: optPx(cs.maxWidth),
+          maxHeight: optPx(cs.maxHeight),
+          paddingTop: px(cs.paddingTop),
+          paddingRight: px(cs.paddingRight),
+          paddingBottom: px(cs.paddingBottom),
+          paddingLeft: px(cs.paddingLeft),
+          marginTop: px(cs.marginTop),
+          marginRight: px(cs.marginRight),
+          marginBottom: px(cs.marginBottom),
+          marginLeft: px(cs.marginLeft),
+          borderRadius: Math.round(parseFloat(cs.borderTopLeftRadius) || 0),
+          borderWidth: px(cs.borderTopWidth),
+          borderStyle: cs.borderTopStyle,
+          borderColor: rgbToHex(cs.borderTopColor),
+          gap: Math.round(parseFloat(cs.rowGap) || parseFloat(cs.columnGap) || 0),
+          display: cs.display === 'inline-flex' ? 'flex' : cs.display === 'inline-block' ? 'inline-block' : cs.display,
+          flexDirection: cs.flexDirection,
+          justifyContent: cs.justifyContent,
+          alignItems: cs.alignItems,
+          position: cs.position,
+          top: optPx(cs.top),
+          right: optPx(cs.right),
+          bottom: optPx(cs.bottom),
+          left: optPx(cs.left),
+          opacity: Math.round((parseFloat(cs.opacity) || 0) * 100) / 100
+        };
+      })()
     };
   }
 
@@ -195,6 +254,17 @@ const RUNTIME_VISUAL = `(function () {
     var clone = document.body.cloneNode(true);
     var stale = clone.querySelectorAll('[data-webneo-ui]');
     for (var i = 0; i < stale.length; i++) stale[i].remove();
+    // Preview rewrites local <img src> to data: URLs; restore original paths before saving HTML.
+    var origAttrs = ['src', 'srcset', 'poster'];
+    for (var oi = 0; oi < origAttrs.length; oi++) {
+      var attr = origAttrs[oi];
+      var marked = clone.querySelectorAll('[data-webneo-orig-' + attr + ']');
+      for (var mi = 0; mi < marked.length; mi++) {
+        var mEl = marked[mi];
+        mEl.setAttribute(attr, mEl.getAttribute('data-webneo-orig-' + attr));
+        mEl.removeAttribute('data-webneo-orig-' + attr);
+      }
+    }
     var editable = clone.querySelectorAll('[contenteditable]');
     for (var j = 0; j < editable.length; j++) editable[j].removeAttribute('contenteditable');
     var all = clone.querySelectorAll('*');
@@ -291,6 +361,7 @@ const RUNTIME_VISUAL = `(function () {
       case 'setAttr':
         if (!el) return;
         if (m.value === '' || m.value === null) el.removeAttribute(m.name); else el.setAttribute(m.name, m.value);
+        el.removeAttribute('data-webneo-orig-' + m.name);
         afterStyleOrAttr(el, true);
         break;
       case 'removeAttr':
@@ -455,6 +526,98 @@ function resolveRef(rawRef, baseDir = '') {
   return parts.join('/');
 }
 
+const IMAGE_MIME = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
+  gif: 'image/gif', bmp: 'image/bmp', avif: 'image/avif', ico: 'image/x-icon', svg: 'image/svg+xml',
+};
+
+function imageMimeFor(path, fallback = '') {
+  const ext = String(path).split('.').pop().toLowerCase();
+  if (fallback && /^image\//i.test(fallback)) return fallback;
+  return IMAGE_MIME[ext] || fallback || 'application/octet-stream';
+}
+
+function isLocalRef(ref) {
+  return !!ref && !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(String(ref).trim());
+}
+
+/** Resolve a local image reference against text files (SVG) and binary assets. */
+function lookupImageAsset(project, rawRef, baseDir = '') {
+  if (!isLocalRef(rawRef)) return null;
+  const files = project.files || {};
+  const bins = project.binaries || {};
+  const tryPath = (p) => {
+    if (!p) return null;
+    if (/^data:image\//i.test(p)) return { url: p };
+    if (files[p] !== undefined && /\.svg$/i.test(p)) {
+      return { url: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(String(files[p] || '')) };
+    }
+    const rec = bins[p];
+    if (rec && rec.b64 !== undefined) {
+      return { url: `data:${imageMimeFor(p, rec.mime)};base64,${rec.b64}` };
+    }
+    return null;
+  };
+  const direct = resolveRef(rawRef, baseDir);
+  const hit = tryPath(direct);
+  if (hit) return hit;
+  const rootRel = resolveRef(rawRef, '');
+  return tryPath(rootRel);
+}
+
+function rewriteSrcset(raw, project, baseDir) {
+  let changed = false;
+  const out = String(raw || '').split(',').map((part) => {
+    const m = part.trim().match(/^(\S+)(\s+.*)?$/);
+    if (!m) return part;
+    const hit = lookupImageAsset(project, m[1], baseDir);
+    if (!hit) return part;
+    changed = true;
+    return hit.url + (m[2] || '');
+  }).join(', ');
+  return changed ? out : '';
+}
+
+function rewriteCssAssetUrls(cssText, project, baseDir) {
+  return String(cssText || '').replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (whole, quote, ref) => {
+    const hit = lookupImageAsset(project, ref, baseDir);
+    return hit ? `url("${hit.url}")` : whole;
+  });
+}
+
+function rewriteImageRefs(doc, project, baseDir) {
+  const mark = (el, attr, value) => {
+    if (el.getAttribute('data-webneo-orig-' + attr) === null) el.setAttribute('data-webneo-orig-' + attr, el.getAttribute(attr) || '');
+    if (attr === 'srcset') el.setAttribute('srcset', value);
+    else el.setAttribute(attr, value);
+  };
+  doc.querySelectorAll('img[src], input[type="image"][src], video[poster]').forEach((el) => {
+    const attr = el.tagName === 'VIDEO' ? 'poster' : 'src';
+    const raw = el.getAttribute(attr);
+    const hit = lookupImageAsset(project, raw, baseDir);
+    if (hit) mark(el, attr, hit.url);
+  });
+  doc.querySelectorAll('img[srcset], source[srcset]').forEach((el) => {
+    const raw = el.getAttribute('srcset') || '';
+    const out = rewriteSrcset(raw, project, baseDir);
+    if (out) mark(el, 'srcset', out);
+  });
+  doc.querySelectorAll('source[src]').forEach((el) => {
+    const raw = el.getAttribute('src');
+    if (!/\.(png|jpe?g|webp|gif|bmp|avif|ico|svg)(?:[?#].*)?$/i.test(raw || '')) return;
+    const hit = lookupImageAsset(project, raw, baseDir);
+    if (hit) mark(el, 'src', hit.url);
+  });
+  // CSS url(...) in <head> style blocks and inlined CSS files (head is not written back by visual editing).
+  if (doc.head) {
+    doc.head.querySelectorAll('style').forEach((style) => {
+      if (style.textContent && /url\s*\(/i.test(style.textContent)) {
+        style.textContent = rewriteCssAssetUrls(style.textContent, project, baseDir);
+      }
+    });
+  }
+}
+
 /** Parse the entry HTML and inline local <link>/<script src> files from the project. */
 export function buildDoc(project, htmlPath, sourceOverride) {
   const files = project.files || {};
@@ -483,7 +646,7 @@ export function buildDoc(project, htmlPath, sourceOverride) {
     if (ref && files[ref] !== undefined) {
       const style = doc.createElement('style');
       style.setAttribute('data-webneo-inline', ref);
-      style.textContent = files[ref];
+      style.textContent = rewriteCssAssetUrls(files[ref], project, dirOf(ref));
       link.replaceWith(style);
     }
   });
@@ -498,6 +661,7 @@ export function buildDoc(project, htmlPath, sourceOverride) {
       script.replaceWith(s);
     }
   });
+  rewriteImageRefs(doc, project, baseDir);
   return { doc, path };
 }
 
@@ -659,7 +823,12 @@ export async function buildPreviewHtml(project, opts = {}) {
   }
   if (mode !== 'export') {
     appendRuntime(doc, RUNTIME_CONSOLE);
+    appendRuntime(doc, RUNTIME_NAV_GUARD);
     if (mode === 'visual' && !phpInfo) appendRuntime(doc, RUNTIME_VISUAL);
+  } else {
+    doc.querySelectorAll('[data-webneo-orig-src], [data-webneo-orig-srcset], [data-webneo-orig-poster]').forEach((el) => {
+      ['src', 'srcset', 'poster'].forEach((attr) => el.removeAttribute('data-webneo-orig-' + attr));
+    });
   }
   let html = '<!DOCTYPE html>\n' + doc.documentElement.outerHTML;
   if (mode !== 'visual' && Array.isArray(opts.transforms)) {
@@ -725,7 +894,7 @@ export function fitDevice(stageEl, wrapEl, device) {
 export class PreviewHost {
   /**
    * @param {HTMLIFrameElement} iframe
-   * @param {{ name?: string, onConsole?: Function, onReady?: Function, onBody?: Function }} opts
+   * @param {{ name?: string, onConsole?: Function, onReady?: Function, onBody?: Function, onBlockedNav?: Function }} opts
    */
   constructor(iframe, opts = {}) {
     this.iframe = iframe;
@@ -743,10 +912,24 @@ export class PreviewHost {
     this._onMessage = this._handleMessage.bind(this);
     window.addEventListener('message', this._onMessage);
     this.loaded = false;
+    this._currentSrcdoc = '';
+    this._expectFrameLoad = false;
+    this._onFrameLoad = () => {
+      if (this._expectFrameLoad) { this._expectFrameLoad = false; return; }
+      // If the preview had already loaded and then navigated away (e.g. to https://webneo.local/),
+      // restore the original project page instead of leaving the iframe on a broken page.
+      if (!this.loaded || !this._currentSrcdoc || this.iframe.hasAttribute('src')) return;
+      try { this.onBlockedNav?.('https://webneo.local/'); } catch { /* */ }
+      this.loaded = false;
+      this._expectFrameLoad = true;
+      this.iframe.srcdoc = this._currentSrcdoc;
+    };
+    this.iframe.addEventListener('load', this._onFrameLoad);
   }
 
   dispose() {
     window.removeEventListener('message', this._onMessage);
+    this.iframe.removeEventListener('load', this._onFrameLoad);
   }
 
   _handleMessage(e) {
@@ -763,6 +946,11 @@ export class PreviewHost {
       }
       if (m.kind === 'php-external') {
         this.onConsole?.('warn', `[PHP] 已阻止跳转到站外地址：${m.url}`);
+        return;
+      }
+      if (m.kind === 'blocked-nav') {
+        this.onConsole?.('warn', `已阻止预览跳转到 ${m.url || 'https://webneo.local/'}`);
+        try { this.onBlockedNav?.(m.url || 'https://webneo.local/'); } catch { /* */ }
         return;
       }
       if (m.kind === 'console') {
@@ -802,6 +990,8 @@ export class PreviewHost {
     if (phpTarget) { try { this.onPhpLoaded?.({ target: phpTarget }); } catch { /* */ } }
     this.logs = [];
     this.loaded = false;
+    this._currentSrcdoc = html;
+    this._expectFrameLoad = true;
     if (this.iframe.hasAttribute('src')) this.iframe.removeAttribute('src');
     this.iframe.srcdoc = html;
     return html;
@@ -813,6 +1003,8 @@ export class PreviewHost {
     this._url = url;
     this.logs = [];
     this.loaded = false;
+    this._currentSrcdoc = '';
+    this._expectFrameLoad = false;
     this.iframe.removeAttribute('srcdoc');
     this.iframe.src = url;
   }

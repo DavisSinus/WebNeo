@@ -498,7 +498,7 @@ public final class WebNeoShell {
     private JSONObject info() {
         JSONObject o = new JSONObject();
         try {
-            String versionName = "Beta3";
+            String versionName = "Beta 3.1";
             int versionCode = 0;
             try {
                 android.content.pm.PackageInfo pi = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0);
@@ -509,7 +509,7 @@ public final class WebNeoShell {
             if (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0) abi = Build.SUPPORTED_ABIS[0];
             o.put("shell", "native");
             o.put("platform", "android");
-            o.put("shellVersion", "Beta3-native");
+            o.put("shellVersion", "Beta 3.1-native");
             o.put("versionName", versionName);
             o.put("versionCode", versionCode);
             o.put("packageName", activity.getPackageName());

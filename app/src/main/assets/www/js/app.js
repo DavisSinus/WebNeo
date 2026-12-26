@@ -164,7 +164,7 @@ function navigate(view) {
     try { nav.activeIndex = idx; } catch { /* */ }
   }
   if (view === 'projects') renderProjects();
-  if (view === 'code') { ensureEditor(); applySplit(); if (isSplitActive()) refreshSplitPreview(); editor?.layout(); renderCodeToolbar(); }
+  if (view === 'code') { ensureEditor(); applySplit(); if (isSplitActive()) refreshSplitPreview(); editor?.layout(); renderCodeToolbar(); syncSvgUi({ refresh: true }); }
   if (view !== 'visual' && rulerState.open) closeVisualRuler();
   if (view === 'preview') { refreshPreview(); requestAnimationFrame(() => fitPreview()); }
   if (view === 'visual') { requestAnimationFrame(() => { visual?.init(); visual?.render(); }); }
@@ -210,6 +210,9 @@ async function openProject(id, { go = true } = {}) {
   if (state.project && state.project.id !== id && state.dirty) persistProject.flush?.();
   if (state.portPreview && state.portPreview.projectId !== id) stopPortPreview({ silent: true });
   state.project = p;
+  svgPreviewOpen = false;
+  revokeSvgPreviewUrl();
+  syncSvgUi();
   applyProjectTabs(p);
   state.settings.activeProjectId = p.id;
   saveSettings(state.settings);
@@ -233,11 +236,14 @@ async function openProject(id, { go = true } = {}) {
 
 function setActiveFile(path, { focus = false } = {}) {
   if (!state.project || state.project.files[path] === undefined) return;
+  const prevFile = state.activeFile;
+  if (prevFile !== path) svgPreviewOpen = false;
   if (!state.openTabs.includes(path)) state.openTabs.push(path);
   state.activeFile = path;
   syncEditorFile({ focus });
   renderFileTabs();
   updateLangStatus();
+  syncSvgUi({ refresh: prevFile !== path });
   ensureLspFor(path).then((ok) => { if (ok) { refreshModelDiagnostics(path); setTimeout(refreshProblemsChip, 800); } });
   persistTabs();
   pluginHost?.pushState();
@@ -292,6 +298,7 @@ function updateFile(path, content, opts = {}) {
   ensureLspModel(path, content);
   markDirty();
   schedulePreviewSync();
+  if (isActive && /\.svg$/i.test(path) && svgPreviewOpen) scheduleSvgPreviewRefresh();
   if (opts.source === 'visual') pluginHost?.dispatchHooks('visualCommit', { project: state.project, path });
   pluginHost?.pushState();
   return true;
@@ -955,6 +962,119 @@ function binaryIconName(path) {
   return 'description';
 }
 
+function isImageBinaryPath(path) {
+  return !!state.project && binariesOf(state.project)[path] !== undefined && binaryKind(path) === 'image';
+}
+
+let treeThumbUrls = [];
+function revokeTreeThumbs() {
+  for (const u of treeThumbUrls) { try { URL.revokeObjectURL(u); } catch { /* */ } }
+  treeThumbUrls = [];
+}
+
+/** File-tree image icons: show the real image once it loads; keep the album icon until then / on error. */
+function hydrateTreeThumbs(host) {
+  revokeTreeThumbs();
+  host.querySelectorAll('img[data-thumb-path]').forEach((img) => {
+    const path = img.dataset.thumbPath;
+    const blob = binaryBlob(path);
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    treeThumbUrls.push(url);
+    img.addEventListener('load', () => {
+      img.classList.add('loaded');
+      img.closest('.mt-ic-wrap')?.classList.add('has-thumb');
+    }, { once: true });
+    img.addEventListener('error', () => { img.remove(); }, { once: true });
+    img.src = url;
+  });
+}
+
+let imageViewerUrl = '';
+function openImagePreview(path) {
+  if (!state.project) return;
+  const rec = binariesOf(state.project)[path];
+  if (!rec) return;
+  const blob = binaryBlob(path);
+  if (!blob) { toast('无法读取图片', { type: 'error' }); return; }
+  if (imageViewerUrl) { try { URL.revokeObjectURL(imageViewerUrl); } catch { /* */ } }
+  imageViewerUrl = URL.createObjectURL(blob);
+  const img = $('imageViewerImg');
+  if (img) { img.src = imageViewerUrl; img.alt = path.split('/').pop(); }
+  const name = $('imageViewerName');
+  if (name) name.textContent = path.split('/').pop();
+  const meta = $('imageViewerMeta');
+  if (meta) meta.textContent = `${rec.mime || 'image'} · ${formatBytes(rec.size || blob.size)}`;
+  const layer = $('imageViewer');
+  if (layer) { layer.classList.add('open'); layer.setAttribute('aria-hidden', 'false'); }
+}
+
+function closeImagePreview() {
+  const layer = $('imageViewer');
+  if (layer) { layer.classList.remove('open'); layer.setAttribute('aria-hidden', 'true'); }
+  const img = $('imageViewerImg');
+  if (img) img.removeAttribute('src');
+  if (imageViewerUrl) { try { URL.revokeObjectURL(imageViewerUrl); } catch { /* */ } imageViewerUrl = ''; }
+}
+
+/* ------------------------------ SVG preview FAB ------------------------------ */
+let svgPreviewOpen = false;
+let svgPreviewUrl = '';
+let svgPreviewTimer = 0;
+
+function isSvgActive() {
+  return !!(state.project && state.activeFile && /\.svg$/i.test(state.activeFile) && state.project.files[state.activeFile] !== undefined);
+}
+
+function revokeSvgPreviewUrl() {
+  if (svgPreviewUrl) { try { URL.revokeObjectURL(svgPreviewUrl); } catch { /* */ } svgPreviewUrl = ''; }
+}
+
+function refreshSvgPreview() {
+  if (!svgPreviewOpen || !isSvgActive()) return;
+  const content = state.project.files[state.activeFile] || '';
+  revokeSvgPreviewUrl();
+  svgPreviewUrl = URL.createObjectURL(new Blob([content], { type: 'image/svg+xml;charset=utf-8' }));
+  const img = $('svgPreviewImg');
+  if (img) img.src = svgPreviewUrl;
+}
+
+function scheduleSvgPreviewRefresh() {
+  if (!svgPreviewOpen) return;
+  clearTimeout(svgPreviewTimer);
+  svgPreviewTimer = setTimeout(refreshSvgPreview, 180);
+}
+
+function syncSvgUi({ refresh = false } = {}) {
+  const fab = $('svgFab');
+  const pane = $('svgPreview');
+  if (!fab || !pane) return;
+  const ok = isSvgActive();
+  if (!ok) {
+    svgPreviewOpen = false;
+    clearTimeout(svgPreviewTimer);
+    revokeSvgPreviewUrl();
+  }
+  fab.hidden = !ok;
+  pane.hidden = !(ok && svgPreviewOpen);
+  if (ok) {
+    fab.innerHTML = icon(svgPreviewOpen ? 'code' : 'visibility');
+    const label = svgPreviewOpen ? '编辑 XML 代码' : '预览 SVG';
+    fab.setAttribute('aria-label', label);
+    fab.title = label;
+    if (svgPreviewOpen && refresh) refreshSvgPreview();
+  } else {
+    fab.innerHTML = '';
+  }
+}
+
+function toggleSvgPreview() {
+  if (!isSvgActive()) return;
+  svgPreviewOpen = !svgPreviewOpen;
+  if (!svgPreviewOpen) revokeSvgPreviewUrl();
+  syncSvgUi({ refresh: true });
+}
+
 async function putBinary(path, blob) {
   if (!state.project) return null;
   const b64 = await blobToBase64(blob);
@@ -991,6 +1111,7 @@ function openBinarySheet(path) {
   items.push({ icon: 'download', label: '导出文件', desc: formatBytes(rec.size), onClick: () => download(path.split('/').pop(), binaryBlob(path), rec.mime) });
   items.push({ icon: 'content_copy', label: '复制文件路径', onClick: () => copyText(path).then(() => toast('已复制路径', { duration: 1200 })).catch(() => {}) });
   if (binaryKind(path) === 'image') {
+    items.push({ icon: 'visibility', label: '查看图片', desc: '全屏查看原图', onClick: () => openImagePreview(path) });
     items.push({ icon: 'image', label: '设为应用图标', desc: '打包 APK 时使用这张图', onClick: async () => {
       state.project.iconPath = path;
       await saveProject(state.project);
@@ -1289,6 +1410,9 @@ function renderFileTabs() {
   dismissTabMenu();
   if (!state.project) {
     host.innerHTML = '';
+    svgPreviewOpen = false;
+    revokeSvgPreviewUrl();
+    syncSvgUi();
     updateEditorEmptyState();
     renderMobileTree();
     return;
@@ -2745,7 +2869,7 @@ const QQ_GROUP_SCHEME = `mqqapi://card/show_pslcard?src_type=internal&version=1&
 function openAboutPage() {
   const page = $('aboutPage');
   if (!page) return;
-  const ver = window.__webneoVersion || 'Beta3';
+  const ver = window.__webneoVersion || 'Beta 3.1';
   const verEl = $('aboutVersion');
   if (verEl) verEl.textContent = `版本 ${ver}`;
   page.classList.add('open');
@@ -3142,7 +3266,7 @@ function openSettingsPage(section) {
       <div class="about-card">
         <div class="about-logo"><img src="icons/icon-192.png" alt="WebNeo" draggable="false"></div>
         <div class="about-name">WebNeo</div>
-        <div class="about-ver">版本 Beta3 · 移动端网页开发 WebApp</div>
+        <div class="about-ver">版本 Beta 3.1 · 移动端网页开发 WebApp</div>
         <button class="btn btn-tonal btn-sm" id="setAboutOpen" style="margin-top:12px">${icon('info')}打开关于页</button>
       </div>
     </section>`;
@@ -3448,8 +3572,12 @@ function treeHtml(node) {
     const isBin = bins[f.path] !== undefined;
     const kind = isBin ? binaryKind(f.path) : fileKind(f.path);
     const active = f.path === state.activeFile;
-    html += `<button type="button" class="mt-row mt-file ${active ? 'active' : ''} ${isBin ? 'mt-bin' : ''}" data-tree-file="${esc(f.path)}"${isBin ? ' data-tree-bin="1"' : ''} title="${isBin ? '点击查看操作，长按删除' : '长按重命名或删除'}">
-      ${icon(isBin ? binaryIconName(f.path) : (kind === 'html' ? 'code' : fileIconName(f.path)), 'mt-ficon k-' + kind)}
+    const isImg = isBin && binaryKind(f.path) === 'image';
+    const icHtml = isImg
+      ? `<span class="mt-ic-wrap" data-thumb-wrap="${esc(f.path)}">${icon('image', 'mt-ficon mt-thumb-fallback')}<img class="mt-thumb" alt="" draggable="false" data-thumb-path="${esc(f.path)}"></span>`
+      : icon(isBin ? binaryIconName(f.path) : (kind === 'html' ? 'code' : fileIconName(f.path)), 'mt-ficon k-' + kind);
+    html += `<button type="button" class="mt-row mt-file ${active ? 'active' : ''} ${isBin ? 'mt-bin' : ''}" data-tree-file="${esc(f.path)}"${isBin ? ' data-tree-bin="1"' : ''} title="${isBin ? (isImg ? '点击查看图片，长按管理' : '点击查看操作，长按删除') : '长按重命名或删除'}">
+      ${icHtml}
       <span class="mt-name">${esc(f.name)}</span>
       ${active && state.dirty ? '<i class="mt-dirty" aria-label="未保存"></i>' : ''}
     </button>`;
@@ -3460,7 +3588,7 @@ function treeHtml(node) {
 function renderMobileTree() {
   const host = $('mTree');
   if (!host) return;
-  if (!state.project) { host.innerHTML = ''; return; }
+  if (!state.project) { revokeTreeThumbs(); host.innerHTML = ''; return; }
   const root = buildFileTree(treeFilesOf(state.project), dirsOf(state.project));
   host.innerHTML = `
     <button type="button" class="mt-row mt-root" data-root="1" aria-expanded="${!state.rootCollapsed}">
@@ -3469,6 +3597,7 @@ function renderMobileTree() {
       <span class="mt-name">${esc(state.project.name)}</span>
     </button>
     ${state.rootCollapsed ? '' : `<div class="mt-children mt-root-children">${treeHtml(root)}</div>`}`;
+  hydrateTreeThumbs(host);
 }
 
 /** Delegated tree click handling (bound once in bindEvents). */
@@ -3493,7 +3622,8 @@ function onTreeClick(e) {
     const path = fileBtn.dataset.treeFile;
     if (fileBtn.dataset.treeBin) {
       closeMobileDrawer();
-      openBinarySheet(path);
+      if (isImageBinaryPath(path)) openImagePreview(path);
+      else openBinarySheet(path);
       return;
     }
     setActiveFile(path);
@@ -4040,6 +4170,7 @@ function decorateStaticIcons() {
   $('btnPluginNew').innerHTML = `${icon('edit_note')}<span>编写插件</span>`;
   $('btnPluginInstall').innerHTML = `${icon('upload')}<span>从 .js 文件安装插件</span>`;
   $('editorEmptyIcon').innerHTML = icon('description');
+  $('imageViewerClose') && ($('imageViewerClose').innerHTML = icon('close'));
   document.querySelectorAll('.php-loading-badge').forEach((el) => { el.innerHTML = icon('php'); });
   // v1.2 mobile IDE toolbar + drawer icons
   const mobileIcons = {
@@ -4095,6 +4226,11 @@ function bindEvents() {
   $('mSave')?.addEventListener('click', () => saveNow(true));
   $('mMore')?.addEventListener('click', openCodeMoreSheet);
   $('lspChip')?.addEventListener('click', openProblemsSheet);
+  $('svgFab')?.addEventListener('click', toggleSvgPreview);
+  $('imageViewerClose')?.addEventListener('click', closeImagePreview);
+  $('imageViewer')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget || e.target.classList.contains('image-viewer-stage')) closeImagePreview();
+  });
   $('mBackPreview')?.addEventListener('click', () => navigate('code'));
   $('mBackVisual')?.addEventListener('click', () => navigate('code'));
   $('mBackPlugins')?.addEventListener('click', () => navigate('projects'));
@@ -4452,6 +4588,8 @@ async function boot() {
    ========================================================================== */
 window.__webneoBack = function () {
   try {
+    if ($('imageViewer')?.classList.contains('open')) { closeImagePreview(); return true; }
+    if (svgPreviewOpen) { svgPreviewOpen = false; revokeSvgPreviewUrl(); syncSvgUi(); return true; }
     if ($('creditsPage')?.classList.contains('open')) { closeCreditsPage(); return true; }
     if ($('settingsPage')?.classList.contains('open')) { closeSettingsPage(); return true; }
     if ($('aboutPage')?.classList.contains('open')) { closeAboutPage(); return true; }
@@ -4474,7 +4612,7 @@ window.__webneoBack = function () {
 };
 window.__webneoFit = { open: openFitModal, close: closeFitModal, state: fitState, layout: layoutFitDevice };
 window.__webneoPreviewMenu = openPreviewMenu;
-window.__webneoVersion = 'Beta3';
+window.__webneoVersion = 'Beta 3.1';
 if (Host.native) document.documentElement.dataset.platform = 'android';
 window.__webneoHostApi = Host;
 

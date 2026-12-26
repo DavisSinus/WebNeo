@@ -47,6 +47,6 @@ public final class NativeBridge {
 
     @JavascriptInterface
     public String getVersion() {
-        return "Beta3";
+        return "Beta 3.1";
     }
 }

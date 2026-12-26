@@ -241,6 +241,10 @@
               <div class="spinner"></div>
               <span id="editorLoadingText">正在加载本地 Monaco 编辑器…</span>
             </div>
+            <div class="svg-preview" id="svgPreview" hidden aria-live="polite">
+              <img id="svgPreviewImg" alt="SVG 预览" draggable="false">
+            </div>
+            <button type="button" class="svg-fab" id="svgFab" hidden aria-label="预览 SVG" title="预览 SVG"></button>
           </div>
           <div class="split-preview" id="splitPane">
             <div class="split-head">
@@ -501,13 +505,13 @@
         <div class="about-hero">
           <img class="about-avatar" src="icons/icon-192.png" alt="WebNeo" draggable="false">
           <div class="about-app">WebNeo</div>
-          <div class="about-version" id="aboutVersion">版本 Beta3</div>
+          <div class="about-version" id="aboutVersion">版本 Beta 3.1</div>
         </div>
         <div class="about-note">
           <span class="about-note-ic" id="aboutNoteIc"></span>
           <div>
             <p>WebNeo 作为一个个人项目，我大胆地把 <b>100% 的开发全部交给了 AI</b>；但不要关心——它很好用！</p>
-            <p>这是 WebNeo 的<b>第三个公测版本</b>；如果有想法或者问题反馈，欢迎到 QQ 群讨论！</p>
+            <p><b>这是WebNeo Beta 3的紧急修复版本</b>；如果有想法或者问题反馈，欢迎到 QQ 群讨论！</p>
           </div>
         </div>
         <div class="about-list">
@@ -653,6 +657,19 @@
       </div>
       <div class="ai-footnote">AI 生成的内容可能需要核实 · API Key 仅保存在本机浏览器</div>
     </section>
+
+    <!-- Image viewer (binary png / jpg / webp …) -->
+    <div class="image-viewer" id="imageViewer" aria-hidden="true" role="dialog" aria-modal="true" aria-label="图片查看">
+      <div class="image-viewer-bar">
+        <span class="image-viewer-name" id="imageViewerName">图片</span>
+        <span class="image-viewer-meta" id="imageViewerMeta"></span>
+        <span class="flex-spacer"></span>
+        <button class="image-viewer-close" id="imageViewerClose" aria-label="关闭" title="关闭"></button>
+      </div>
+      <div class="image-viewer-stage">
+        <img id="imageViewerImg" alt="" draggable="false">
+      </div>
+    </div>
 
     <!-- Overlays -->
     <div id="toastHost" class="toast-host" aria-live="polite"></div>

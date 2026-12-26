@@ -24,6 +24,19 @@ const ALIGN = [
   { v: 'stretch', t: '拉伸' }, { v: 'flex-start', t: '起始' }, { v: 'center', t: '居中' }, { v: 'flex-end', t: '末尾' },
 ];
 const QUICK_ATTRS = ['class', 'id', 'href', 'src', 'alt', 'title', 'placeholder', 'target', 'aria-label', 'type', 'value'];
+const POSITIONS = [
+  { v: 'static', t: '默认' }, { v: 'relative', t: '相对' }, { v: 'absolute', t: '绝对' }, { v: 'fixed', t: '固定' }, { v: 'sticky', t: '粘性' },
+];
+const BORDER_STYLES = [
+  { v: 'none', t: '无' }, { v: 'solid', t: '实线' }, { v: 'dashed', t: '虚线' }, { v: 'dotted', t: '点线' },
+];
+const PX_PROPS = new Set([
+  'font-size', 'border-radius', 'padding', 'margin', 'gap', 'width', 'height',
+  'min-width', 'min-height', 'max-width', 'max-height',
+  'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+  'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+  'top', 'right', 'bottom', 'left', 'border-width', 'line-height', 'letter-spacing',
+]);
 
 function hexToRgb(hex) { /* not needed on parent side */ }
 
@@ -253,18 +266,15 @@ export class VisualEditor {
   }
 
   _styleKey(prop) {
-    return ({
-      'font-size': 'fontSize', 'font-weight': 'fontWeight', 'text-align': 'textAlign', 'background-color': 'backgroundColor',
-      color: 'color', 'border-radius': 'borderRadius', padding: 'padding', margin: 'margin', gap: 'gap',
-      display: 'display', 'flex-direction': 'flexDirection', 'justify-content': 'justifyContent', 'align-items': 'alignItems',
-    })[prop] || prop;
+    return String(prop).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
   }
 
   _numericValue(prop, value) {
     const m = String(value).match(/^-?[\d.]+/);
     const n = m ? parseFloat(m[0]) : value;
-    if (['font-size', 'border-radius', 'padding', 'margin', 'gap'].includes(prop)) return n || 0;
-    if (['font-weight'].includes(prop)) return String(n);
+    if (PX_PROPS.has(prop)) return n || 0;
+    if (prop === 'font-weight') return String(n);
+    if (prop === 'opacity') return Number.isFinite(n) ? n : 1;
     return value;
   }
 
@@ -408,6 +418,25 @@ export class VisualEditor {
     </div>`;
   }
 
+  _numField(label, prop, value, { placeholder = '自动', unit = 'px', step = 1 } = {}) {
+    const has = value !== '' && value !== null && value !== undefined && Number.isFinite(Number(value));
+    const v = has ? Math.round(Number(value) * 100) / 100 : '';
+    return `<label class="prop-field">
+      <span>${esc(label)}</span>
+      <input type="number" inputmode="decimal" data-num-prop="${esc(prop)}" value="${v}" placeholder="${esc(placeholder)}" step="${step}" aria-label="${esc(label)}">
+      <em>${esc(unit)}</em>
+    </label>`;
+  }
+
+  _sideFields(prefix, st) {
+    return `<div class="prop-grid prop-grid-sides">
+      ${this._numField('上', `${prefix}-top`, st[this._styleKey(prefix + '-top')])}
+      ${this._numField('右', `${prefix}-right`, st[this._styleKey(prefix + '-right')])}
+      ${this._numField('下', `${prefix}-bottom`, st[this._styleKey(prefix + '-bottom')])}
+      ${this._numField('左', `${prefix}-left`, st[this._styleKey(prefix + '-left')])}
+    </div>`;
+  }
+
   _renderStyleTab() {
     const s = this.selected;
     const st = s.styles || {};
@@ -437,13 +466,38 @@ export class VisualEditor {
         <div class="ctrl-row"><span class="ctrl-label">对齐</span><div class="ctrl-main">${this._miniSeg('text-align', [
           { v: 'left', t: '左对齐' }, { v: 'center', t: '居中' }, { v: 'right', t: '右对齐' }, { v: 'justify', t: '两端对齐' },
         ], st.textAlign, { icons: false })}</div></div>
+        <div class="prop-grid prop-grid-gap">
+          ${this._numField('行高', 'line-height', st.lineHeight, { placeholder: '默认' })}
+          ${this._numField('字距', 'letter-spacing', st.letterSpacing, { placeholder: '默认' })}
+        </div>
       </div>
       <div class="vp-section">
-        <div class="vp-section-title">间距与圆角</div>
-        <div class="ctrl-row"><span class="ctrl-label">内边距</span><div class="ctrl-main">${this._rangeRow('padding', st.padding, 0, 96)}</div></div>
-        <div class="ctrl-row"><span class="ctrl-label">外边距</span><div class="ctrl-main">${this._rangeRow('margin', st.margin, 0, 96)}</div></div>
-        <div class="ctrl-row"><span class="ctrl-label">圆角</span><div class="ctrl-main">${this._rangeRow('border-radius', st.borderRadius, 0, 64)}</div></div>
+        <div class="vp-section-title">尺寸</div>
+        <div class="prop-grid">
+          ${this._numField('宽度', 'width', st.width)}
+          ${this._numField('高度', 'height', st.height)}
+          ${this._numField('最小宽', 'min-width', st.minWidth, { placeholder: '无' })}
+          ${this._numField('最小高', 'min-height', st.minHeight, { placeholder: '无' })}
+          ${this._numField('最大宽', 'max-width', st.maxWidth, { placeholder: '无' })}
+          ${this._numField('最大高', 'max-height', st.maxHeight, { placeholder: '无' })}
+        </div>
+      </div>
+      <div class="vp-section">
+        <div class="vp-section-title">内 / 外边距</div>
+        <div class="box-subtitle">内边距（padding）</div>
+        ${this._sideFields('padding', st)}
+        <div class="box-subtitle" style="margin-top:10px">外边距（margin）</div>
+        ${this._sideFields('margin', st)}
+      </div>
+      <div class="vp-section">
+        <div class="vp-section-title">边框与圆角</div>
+        <div class="ctrl-row"><span class="ctrl-label">圆角</span><div class="ctrl-main">${this._rangeRow('border-radius', st.borderRadius, 0, 96)}</div></div>
         <div class="ctrl-row"><span class="ctrl-label">元素间距</span><div class="ctrl-main">${this._rangeRow('gap', st.gap, 0, 64, { disabled: !isFlexish })}</div></div>
+        <div class="prop-grid prop-grid-gap">
+          ${this._numField('边框宽', 'border-width', st.borderWidth, { placeholder: '0' })}
+        </div>
+        <div class="ctrl-row"><span class="ctrl-label">边框色</span><div class="ctrl-main">${this._colorField('border-color', st.borderColor)}</div></div>
+        <div class="ctrl-row"><span class="ctrl-label">边框样式</span><div class="ctrl-main">${this._miniSeg('border-style', BORDER_STYLES, st.borderStyle || 'none')}</div></div>
       </div>
       <div class="vp-section">
         <div class="vp-section-title">布局</div>
@@ -453,6 +507,13 @@ export class VisualEditor {
         ], st.flexDirection, { icons: false })}</div></div>
         <div class="ctrl-row"><span class="ctrl-label">主轴</span><div class="ctrl-main">${this._miniSeg('justify-content', JUSTIFY, st.justifyContent)}</div></div>
         <div class="ctrl-row"><span class="ctrl-label">交叉轴</span><div class="ctrl-main">${this._miniSeg('align-items', ALIGN, st.alignItems)}</div></div>
+        <div class="ctrl-row"><span class="ctrl-label">定位</span><div class="ctrl-main">${this._miniSeg('position', POSITIONS, st.position || 'static')}</div></div>
+        <div class="prop-grid prop-grid-sides">
+          ${this._numField('上', 'top', st.top)}
+          ${this._numField('右', 'right', st.right)}
+          ${this._numField('下', 'bottom', st.bottom)}
+          ${this._numField('左', 'left', st.left)}
+        </div>
       </div>`;
     this._bindStyleTab(body);
   }
@@ -493,6 +554,21 @@ export class VisualEditor {
         this.cmdSetStyle(prop, value);
         if (prop === 'display') this._renderPanel(); // flex rows enable/disable
       }));
+    });
+    // numeric property fields (width / height / margin / padding / border / position offsets …)
+    root.querySelectorAll('input[data-num-prop]').forEach((inp) => {
+      const prop = inp.dataset.numProp;
+      const apply = () => {
+        const raw = String(inp.value || '').trim();
+        if (raw === '') { this.cmdSetStyle(prop, ''); return; }
+        const n = Number(raw);
+        if (!Number.isFinite(n)) { inp.value = ''; return; }
+        this.cmdSetStyle(prop, `${n}px`);
+      };
+      inp.addEventListener('change', apply);
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
+      });
     });
     // range sliders
     root.querySelectorAll('input[type=range]').forEach((r) => {
