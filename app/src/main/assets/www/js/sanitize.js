@@ -69,7 +69,7 @@ function cleanNode(node, doc) {
     }
     if (tag === 'img') {
       const src = (child.getAttribute('src') || '').trim();
-      if (src && !/^(https?:|data:image\/(png|jpe?g|gif|webp);base64,|blob:|\.?\/)/i.test(src)) child.removeAttribute('src');
+      if (src && !/^(https?:|data:image\/(png|apng|jpe?g|jfif|gif|webp|bmp|avif);base64,|blob:|\.?\/)/i.test(src)) child.removeAttribute('src');
     }
     cleanNode(child, doc);
   }

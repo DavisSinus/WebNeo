@@ -43,6 +43,8 @@ public final class ProjectStore {
     private static final int MAX_FILES = 4000;
     private static final String META_DIR = ".webneo";
     private static final String META_FILE = "project.json";
+    /** Binary assets that may sit directly in the project folder (images / icon fonts / media). */
+    private static final String BINARY_EXTS = "|png|apng|jpg|jpeg|jfif|gif|webp|bmp|avif|ico|woff2|woff|ttf|otf|eot|mp3|wav|ogg|mp4|webm|pdf|zip|apk|aab|jar|wasm|";
 
     private File dir;
     private final Map<String, File> index = new HashMap<String, File>();
@@ -224,6 +226,11 @@ public final class ProjectStore {
                     if (bytes.length > MAX_BINARY) continue;
                     try {
                         if (!target.isFile() || target.length() != bytes.length) Json.writeBytes(target, bytes);
+                        File mainDup = safeChild(d, rel);
+                        if (mainDup != null && mainDup.isFile() && isBinaryName(mainDup.getName())) {
+                            //noinspection ResultOfMethodCallIgnored
+                            mainDup.delete();
+                        }
                     } catch (IOException e) { continue; }
                     JSONObject m = new JSONObject();
                     m.put("mime", Json.str(b, "mime", "application/octet-stream"));
@@ -498,9 +505,39 @@ public final class ProjectStore {
                 binaries.put(rel, b);
             }
         }
+        collectExternalBinaries(binaries, d, "", 0);
         meta.put("files", files);
         meta.put("binaries", binaries);
         return meta;
+    }
+
+    /** Pick up image / font / media files dropped into the project folder by a file manager. */
+    private static boolean isBinaryName(String name) {
+        String n = String.valueOf(name).toLowerCase(Locale.ROOT);
+        int dot = n.lastIndexOf('.');
+        if (dot < 0) return false;
+        String ext = n.substring(dot + 1);
+        return BINARY_EXTS.contains("|" + ext + "|");
+    }
+
+    private void collectExternalBinaries(JSONObject binaries, File base, String relPrefix, int depth) throws Exception {
+        if (depth > 16 || binaries.length() >= MAX_FILES) return;
+        File[] kids = base.listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            String n = k.getName();
+            if (n.startsWith(".") || n.endsWith(".tmp")) continue;
+            String rel = relPrefix.isEmpty() ? n : relPrefix + "/" + n;
+            if (k.isDirectory()) {
+                collectExternalBinaries(binaries, k, rel, depth + 1);
+            } else if (k.isFile() && isBinaryName(n) && !binaries.has(rel) && k.length() <= MAX_BINARY) {
+                JSONObject b = new JSONObject();
+                b.put("mime", guessMime(rel));
+                b.put("size", k.length());
+                b.put("b64", Base64.encodeToString(Json.readBytes(k, (int) k.length()), Base64.NO_WRAP));
+                binaries.put(rel, b);
+            }
+        }
     }
 
     /** Recursively assemble the text-file map (path → string); hidden entries (.webneo …) are skipped. */
@@ -513,7 +550,7 @@ public final class ProjectStore {
             if (n.startsWith(".") || n.endsWith(".tmp")) continue;
             String rel = relPrefix.isEmpty() ? n : relPrefix + "/" + n;
             if (k.isDirectory()) collect(files, k, rel, depth + 1);
-            else if (k.isFile() && k.length() <= WorkspaceFs.MAX_TEXT_BYTES) {
+            else if (k.isFile() && k.length() <= WorkspaceFs.MAX_TEXT_BYTES && !isBinaryName(n)) {
                 files.put(rel, Json.readText(k, WorkspaceFs.MAX_TEXT_BYTES));
             }
         }
@@ -563,7 +600,8 @@ public final class ProjectStore {
                 String[] rest = k.list();
                 if ((rest == null || rest.length == 0) && !"".equals(rel)) //noinspection ResultOfMethodCallIgnored
                     k.delete();
-            } else if (!keep.contains(rel)) {
+            } else if (!keep.contains(rel) && !isBinaryName(n)) {
+                // external image/font assets are moved into .webneo/binaries by save(); never prune them here.
                 //noinspection ResultOfMethodCallIgnored
                 k.delete();
             }
@@ -635,9 +673,25 @@ public final class ProjectStore {
     private static String guessMime(String path) {
         String p = path.toLowerCase(Locale.ROOT);
         if (p.endsWith(".png")) return "image/png";
-        if (p.endsWith(".jpg") || p.endsWith(".jpeg")) return "image/jpeg";
+        if (p.endsWith(".apng")) return "image/apng";
+        if (p.endsWith(".jpg") || p.endsWith(".jpeg") || p.endsWith(".jfif")) return "image/jpeg";
+        if (p.endsWith(".gif")) return "image/gif";
         if (p.endsWith(".webp")) return "image/webp";
+        if (p.endsWith(".bmp")) return "image/bmp";
+        if (p.endsWith(".avif")) return "image/avif";
+        if (p.endsWith(".ico")) return "image/x-icon";
         if (p.endsWith(".svg")) return "image/svg+xml";
+        if (p.endsWith(".woff2")) return "font/woff2";
+        if (p.endsWith(".woff")) return "font/woff";
+        if (p.endsWith(".ttf")) return "font/ttf";
+        if (p.endsWith(".otf")) return "font/otf";
+        if (p.endsWith(".eot")) return "application/vnd.ms-fontobject";
+        if (p.endsWith(".mp3")) return "audio/mpeg";
+        if (p.endsWith(".wav")) return "audio/wav";
+        if (p.endsWith(".ogg")) return "audio/ogg";
+        if (p.endsWith(".mp4")) return "video/mp4";
+        if (p.endsWith(".webm")) return "video/webm";
+        if (p.endsWith(".pdf")) return "application/pdf";
         if (p.endsWith(".apk")) return "application/vnd.android.package-archive";
         if (p.endsWith(".zip")) return "application/zip";
         if (p.endsWith(".json")) return "application/json";

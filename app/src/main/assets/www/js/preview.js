@@ -150,10 +150,12 @@ const RUNTIME_VISUAL = `(function () {
       if (a.name.indexOf('data-webneo') === 0) continue;
       attrs[a.name] = a.value;
     }
-    ['src', 'srcset', 'poster'].forEach(function (attr) {
+    ['src', 'srcset', 'poster', 'style', 'href'].forEach(function (attr) {
       var orig = el.getAttribute('data-webneo-orig-' + attr);
       if (orig !== null) attrs[attr] = orig;
     });
+    var cleanStyle = el.getAttribute('data-webneo-clean-style');
+    if (cleanStyle !== null) attrs.style = cleanStyle;
     var directText = '';
     for (var j = 0; j < el.childNodes.length; j++) if (el.childNodes[j].nodeType === 3) directText += el.childNodes[j].textContent;
     var r = el.getBoundingClientRect();
@@ -250,39 +252,60 @@ const RUNTIME_VISUAL = `(function () {
     bodyTimer = setTimeout(function () { send({ kind: 'body', html: cleanBodyHTML(), reason: reason || 'edit' }); }, 90);
   }
 
+  // Inline style edits are tracked twice: the live style attribute keeps rewritten data: URLs so the
+  // visual preview stays rendered, while data-webneo-clean-style keeps the original relative URLs
+  // (with edits applied) for saving back to source. Never copy the original style onto the live element.
+  function applyStyleChanges(el, changes) {
+    var clean = el.getAttribute('data-webneo-clean-style');
+    if (clean === null) clean = el.getAttribute('data-webneo-orig-style');
+    if (clean !== null) {
+      var tmp = (document.implementation.createHTMLDocument('')).createElement('div');
+      if (clean) tmp.setAttribute('style', clean);
+      for (var k in changes) {
+        if (changes[k] === '' || changes[k] === null || changes[k] === undefined) tmp.style.removeProperty(k);
+        else tmp.style.setProperty(k, changes[k]);
+      }
+      el.setAttribute('data-webneo-clean-style', tmp.getAttribute('style') || '');
+    }
+    for (var k2 in changes) {
+      if (changes[k2] === '' || changes[k2] === null || changes[k2] === undefined) el.style.removeProperty(k2);
+      else el.style.setProperty(k2, changes[k2]);
+    }
+  }
+
   function cleanBodyHTML() {
-    var clone = document.body.cloneNode(true);
+    // Clone into a document with no browsing context: assigning original relative URLs (img src,
+    // inline style backgrounds, SVG use href) there never fires network requests or console errors.
+    var clone = document.implementation.createHTMLDocument('').importNode(document.body, true);
     var stale = clone.querySelectorAll('[data-webneo-ui]');
     for (var i = 0; i < stale.length; i++) stale[i].remove();
-    // Preview rewrites local <img src> to data: URLs; restore original paths before saving HTML.
-    var origAttrs = ['src', 'srcset', 'poster'];
+    var styled = clone.querySelectorAll('[data-webneo-clean-style], [data-webneo-orig-style]');
+    for (var sti = 0; sti < styled.length; sti++) {
+      var sEl = styled[sti];
+      var cleanSt = sEl.getAttribute('data-webneo-clean-style');
+      if (cleanSt === null) cleanSt = sEl.getAttribute('data-webneo-orig-style');
+      sEl.removeAttribute('data-webneo-clean-style');
+      sEl.removeAttribute('data-webneo-orig-style');
+      if (cleanSt) sEl.setAttribute('style', cleanSt); else sEl.removeAttribute('style');
+    }
+    // Preview rewrites local assets / inline CSS to data: URLs; restore original paths before saving HTML.
+    var origAttrs = [['src', 'src'], ['srcset', 'srcset'], ['poster', 'poster'], ['href', 'href'], ['xlinkhref', 'xlink:href'], ['data', 'data']];
     for (var oi = 0; oi < origAttrs.length; oi++) {
-      var attr = origAttrs[oi];
+      var attr = origAttrs[oi][0], realAttr = origAttrs[oi][1];
       var marked = clone.querySelectorAll('[data-webneo-orig-' + attr + ']');
       for (var mi = 0; mi < marked.length; mi++) {
         var mEl = marked[mi];
-        mEl.setAttribute(attr, mEl.getAttribute('data-webneo-orig-' + attr));
+        mEl.setAttribute(realAttr, mEl.getAttribute('data-webneo-orig-' + attr));
         mEl.removeAttribute('data-webneo-orig-' + attr);
       }
     }
-    var editable = clone.querySelectorAll('[contenteditable]');
-    for (var j = 0; j < editable.length; j++) editable[j].removeAttribute('contenteditable');
-    var all = clone.querySelectorAll('*');
-    for (var k = 0; k < all.length; k++) {
-      var n = all[k];
-      if (n.tagName === 'STYLE' && n.hasAttribute('data-webneo-inline')) {
-        var link = document.createElement('link');
-        link.setAttribute('rel', 'stylesheet');
-        link.setAttribute('href', n.getAttribute('data-webneo-inline'));
-        n.parentNode.replaceChild(link, n);
-      } else if (n.tagName === 'SCRIPT' && n.hasAttribute('data-webneo-inline')) {
-        var s = document.createElement('script');
-        var src = n.getAttribute('data-webneo-inline');
-        s.setAttribute('src', src);
-        if (n.getAttribute('type')) s.setAttribute('type', n.getAttribute('type'));
-        n.parentNode.replaceChild(s, n);
-      }
+    var cssBlocks = clone.querySelectorAll('style[data-webneo-orig-css]');
+    for (var si = 0; si < cssBlocks.length; si++) {
+      cssBlocks[si].textContent = cssBlocks[si].getAttribute('data-webneo-orig-css');
+      cssBlocks[si].removeAttribute('data-webneo-orig-css');
     }
+    var sprites = clone.querySelectorAll('[data-webneo-sprite]');
+    for (var spi = 0; spi < sprites.length; spi++) sprites[spi].remove();
     return clone.innerHTML;
   }
 
@@ -343,14 +366,16 @@ const RUNTIME_VISUAL = `(function () {
       case 'selectRoot': select(document.body); break;
       case 'parent': if (selected && selected.parentElement) select(selected.parentElement === document.documentElement ? document.body : selected.parentElement); break;
       case 'deselect': selected = null; updateOverlay(); break;
-      case 'setStyle':
+      case 'setStyle': {
         if (!el) return;
-        if (m.value === '' || m.value === null || m.value === undefined) el.style.removeProperty(m.prop); else el.style.setProperty(m.prop, m.value);
+        var one = {}; one[m.prop] = m.value;
+        applyStyleChanges(el, one);
         afterStyleOrAttr(el, false);
         break;
+      }
       case 'setStyles':
         if (!el) return;
-        for (var k in m.styles) { if (!m.styles[k]) el.style.removeProperty(k); else el.style.setProperty(k, m.styles[k]); }
+        applyStyleChanges(el, m.styles || {});
         afterStyleOrAttr(el, false);
         break;
       case 'setText':
@@ -505,15 +530,19 @@ function dirOf(path) {
 }
 
 /**
- * Resolve an asset reference against the directory of the html that references it,
+ * Resolve an asset reference against the directory of the referencing file,
  * so entries nested in a subfolder (e.g. WebApp projects: native/index.html) can use
- * plain relative paths like "styles.css".
+ * plain relative paths like "styles.css" or "../img/logo.png". Query strings and
+ * fragments (?v=2 / #icon) are stripped here; callers that need a fragment parse it first.
  */
 function resolveRef(rawRef, baseDir = '') {
   if (!rawRef) return '';
-  const ref = String(rawRef).trim();
+  let ref = String(rawRef).trim();
   if (!ref || ref.startsWith('#')) return '';
   if (/^[a-z][a-z0-9+.-]*:/i.test(ref) || ref.startsWith('//')) return ref; // absolute / data: / remote
+  const cut = ref.search(/[?#]/);
+  if (cut >= 0) ref = ref.slice(0, cut);
+  try { ref = decodeURIComponent(ref); } catch { /* keep raw */ }
   const rel = normalizeRef(ref.replace(/^\/+/, ''));
   if (!rel) return '';
   if (!baseDir) return rel;
@@ -527,34 +556,54 @@ function resolveRef(rawRef, baseDir = '') {
 }
 
 const IMAGE_MIME = {
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
-  gif: 'image/gif', bmp: 'image/bmp', avif: 'image/avif', ico: 'image/x-icon', svg: 'image/svg+xml',
+  png: 'image/png', apng: 'image/apng', jpg: 'image/jpeg', jpeg: 'image/jpeg', jfif: 'image/jpeg',
+  webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', avif: 'image/avif', ico: 'image/x-icon', svg: 'image/svg+xml',
 };
+const ASSET_MIME = {
+  ...IMAGE_MIME,
+  woff2: 'font/woff2', woff: 'font/woff', ttf: 'font/ttf', otf: 'font/otf', eot: 'application/vnd.ms-fontobject',
+  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', mp4: 'video/mp4', webm: 'video/webm',
+};
+const IMAGE_EXT_RE = /\.(png|apng|jpe?g|jfif|webp|gif|bmp|avif|ico|svg)(?:[?#].*)?$/i;
 
-function imageMimeFor(path, fallback = '') {
-  const ext = String(path).split('.').pop().toLowerCase();
-  if (fallback && /^image\//i.test(fallback)) return fallback;
-  return IMAGE_MIME[ext] || fallback || 'application/octet-stream';
+/** Extension first: some Android pickers report every image as image/jpeg. */
+function mimeForPath(path, fallback = '') {
+  const ext = String(path || '').split('.').pop().toLowerCase();
+  if (ASSET_MIME[ext]) return ASSET_MIME[ext];
+  if (fallback && /^(?:image|font|audio|video)\//i.test(fallback)) return fallback;
+  return fallback || 'application/octet-stream';
 }
 
 function isLocalRef(ref) {
   return !!ref && !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(String(ref).trim());
 }
 
-/** Resolve a local image reference against text files (SVG) and binary assets. */
-function lookupImageAsset(project, rawRef, baseDir = '') {
+/** Resolve a local asset (image / svg / font / media) to a data: URL from binaries or text files. */
+function lookupLocalAsset(project, rawRef, baseDir = '') {
   if (!isLocalRef(rawRef)) return null;
   const files = project.files || {};
   const bins = project.binaries || {};
   const tryPath = (p) => {
     if (!p) return null;
-    if (/^data:image\//i.test(p)) return { url: p };
-    if (files[p] !== undefined && /\.svg$/i.test(p)) {
-      return { url: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(String(files[p] || '')) };
+    if (/^data:/i.test(p)) {
+      const m = p.match(/^data:([^;,]+)/i);
+      return { url: p, mime: m ? m[1] : '' };
+    }
+    if (Object.prototype.hasOwnProperty.call(files, p)) {
+      const text = String(files[p] ?? '');
+      if (/^data:image\//i.test(text.trim())) {
+        const data = text.trim();
+        const m = data.match(/^data:([^;,]+)/i);
+        return { url: data, mime: m ? m[1] : 'image/png' };
+      }
+      if (/\.svg$/i.test(p)) {
+        return { url: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(text), mime: 'image/svg+xml' };
+      }
     }
     const rec = bins[p];
     if (rec && rec.b64 !== undefined) {
-      return { url: `data:${imageMimeFor(p, rec.mime)};base64,${rec.b64}` };
+      const mime = mimeForPath(p, rec.mime);
+      return { url: `data:${mime};base64,${rec.b64}`, mime };
     }
     return null;
   };
@@ -563,6 +612,13 @@ function lookupImageAsset(project, rawRef, baseDir = '') {
   if (hit) return hit;
   const rootRel = resolveRef(rawRef, '');
   return tryPath(rootRel);
+}
+
+function lookupImageAsset(project, rawRef, baseDir = '') {
+  const hit = lookupLocalAsset(project, rawRef, baseDir);
+  if (!hit) return null;
+  if (/^image\//i.test(hit.mime || '') || /^data:image\//i.test(hit.url)) return hit;
+  return null;
 }
 
 function rewriteSrcset(raw, project, baseDir) {
@@ -578,44 +634,139 @@ function rewriteSrcset(raw, project, baseDir) {
   return changed ? out : '';
 }
 
-function rewriteCssAssetUrls(cssText, project, baseDir) {
+function rewriteCssAssetUrls(cssText, project, baseDir = '') {
   return String(cssText || '').replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (whole, quote, ref) => {
-    const hit = lookupImageAsset(project, ref, baseDir);
+    const hit = lookupLocalAsset(project, ref, baseDir);
     return hit ? `url("${hit.url}")` : whole;
   });
 }
 
+/** Expand local @import rules (media queries preserved), then rewrite every url(...) to data: URLs. */
+function rewriteCssText(cssText, project, baseDir = '', seen = new Set()) {
+  const files = project.files || {};
+  const importRe = /@import\s+(?:url\(\s*)?(['"]?)([^'")\s;]+)\1\s*\)?([^;]*);/gi;
+  const expanded = String(cssText || '').replace(importRe, (whole, q, ref, media) => {
+    if (!isLocalRef(ref)) return whole;
+    const p = resolveRef(ref, baseDir);
+    if (!p || seen.has(p) || !Object.prototype.hasOwnProperty.call(files, p)) return whole;
+    const nextSeen = new Set(seen); nextSeen.add(p);
+    const inner = rewriteCssText(files[p], project, dirOf(p), nextSeen);
+    const tail = String(media || '').trim();
+    return tail && !tail.startsWith('layer') && !tail.startsWith('supports')
+      ? `\n@media ${tail} { ${inner} }\n`
+      : `\n${inner}\n`;
+  });
+  return rewriteCssAssetUrls(expanded, project, baseDir);
+}
+
+function markOrig(el, attr, value) {
+  const key = 'data-webneo-orig-' + attr.replace(':', '');
+  if (el.getAttribute(key) === null) el.setAttribute(key, el.getAttribute(attr) || '');
+  el.setAttribute(attr, value);
+}
+
+/**
+ * Inline `<symbol>` definitions referenced by `<use href="icons.svg#name">` so SVG icon
+ * sprites work inside the srcdoc preview (relative sprite URLs do not resolve there).
+ */
+function inlineSvgUses(doc, project, baseDir = '') {
+  const files = project.files || {};
+  const XLINK = 'http://www.w3.org/1999/xlink';
+  const uses = [...doc.querySelectorAll('use')];
+  if (!uses.length) return;
+  let host = null;
+  const injected = new Set();
+  const existingIds = () => new Set([...doc.querySelectorAll('[id]')].map((el) => el.getAttribute('id')));
+  let ids = existingIds();
+  for (const use of uses) {
+    const raw = use.getAttribute('href') || use.getAttribute('xlink:href') || use.getAttributeNS(XLINK, 'href') || '';
+    const hashAt = raw.indexOf('#');
+    if (hashAt <= 0) continue;                               // local same-document #id or no fragment
+    const fileRef = raw.slice(0, hashAt);
+    let id = raw.slice(hashAt + 1);
+    try { id = decodeURIComponent(id); } catch { /* keep */ }
+    if (!id || !isLocalRef(fileRef)) continue;
+    const p = resolveRef(fileRef, baseDir);
+    if (!p || !/\.svg$/i.test(p) || typeof files[p] !== 'string') continue;
+    if (!injected.has(id) && !ids.has(id)) {
+      let parsed = null;
+      try { parsed = new DOMParser().parseFromString(files[p], 'image/svg+xml'); } catch { parsed = null; }
+      if (!parsed || parsed.querySelector('parsererror')) continue;
+      const target = [...parsed.querySelectorAll('[id]')].find((el) => el.getAttribute('id') === id);
+      if (!target) continue;
+      const tag = target.tagName.toLowerCase();
+      if (tag !== 'symbol' && tag !== 'g' && tag !== 'defs') continue;
+      if (!host) {
+        host = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        host.setAttribute('data-webneo-sprite', '1');
+        host.setAttribute('aria-hidden', 'true');
+        host.setAttribute('style', 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none');
+        (doc.body || doc.documentElement).appendChild(host);
+      }
+      host.appendChild(doc.importNode(target, true));
+      injected.add(id);
+      ids = existingIds();
+    }
+    if (!injected.has(id) && !ids.has(id)) continue;
+    if (use.hasAttribute('href')) markOrig(use, 'href', '#' + id);
+    if (use.hasAttribute('xlink:href') || use.hasAttributeNS(XLINK, 'href')) {
+      if (use.getAttribute('data-webneo-orig-xlinkhref') === null) {
+        use.setAttribute('data-webneo-orig-xlinkhref', use.getAttribute('xlink:href') || use.getAttributeNS(XLINK, 'href') || '');
+      }
+      try { use.setAttributeNS(XLINK, 'xlink:href', '#' + id); } catch { use.setAttribute('xlink:href', '#' + id); }
+    }
+  }
+}
+
 function rewriteImageRefs(doc, project, baseDir) {
-  const mark = (el, attr, value) => {
-    if (el.getAttribute('data-webneo-orig-' + attr) === null) el.setAttribute('data-webneo-orig-' + attr, el.getAttribute(attr) || '');
-    if (attr === 'srcset') el.setAttribute('srcset', value);
-    else el.setAttribute(attr, value);
-  };
+  // <img>, input[type=image], video poster, picture/audio/video <source>
   doc.querySelectorAll('img[src], input[type="image"][src], video[poster]').forEach((el) => {
     const attr = el.tagName === 'VIDEO' ? 'poster' : 'src';
-    const raw = el.getAttribute(attr);
-    const hit = lookupImageAsset(project, raw, baseDir);
-    if (hit) mark(el, attr, hit.url);
+    const hit = lookupImageAsset(project, el.getAttribute(attr), baseDir);
+    if (hit) markOrig(el, attr, hit.url);
   });
   doc.querySelectorAll('img[srcset], source[srcset]').forEach((el) => {
-    const raw = el.getAttribute('srcset') || '';
-    const out = rewriteSrcset(raw, project, baseDir);
-    if (out) mark(el, 'srcset', out);
+    const out = rewriteSrcset(el.getAttribute('srcset') || '', project, baseDir);
+    if (out) markOrig(el, 'srcset', out);
   });
   doc.querySelectorAll('source[src]').forEach((el) => {
-    const raw = el.getAttribute('src');
-    if (!/\.(png|jpe?g|webp|gif|bmp|avif|ico|svg)(?:[?#].*)?$/i.test(raw || '')) return;
-    const hit = lookupImageAsset(project, raw, baseDir);
-    if (hit) mark(el, 'src', hit.url);
+    const hit = lookupLocalAsset(project, el.getAttribute('src'), baseDir);
+    if (hit && /^(?:image|audio|video)\//i.test(hit.mime || '')) markOrig(el, 'src', hit.url);
   });
-  // CSS url(...) in <head> style blocks and inlined CSS files (head is not written back by visual editing).
-  if (doc.head) {
-    doc.head.querySelectorAll('style').forEach((style) => {
-      if (style.textContent && /url\s*\(/i.test(style.textContent)) {
-        style.textContent = rewriteCssAssetUrls(style.textContent, project, baseDir);
+  doc.querySelectorAll('object[data], embed[src]').forEach((el) => {
+    const attr = el.tagName === 'OBJECT' ? 'data' : 'src';
+    const hit = lookupLocalAsset(project, el.getAttribute(attr), baseDir);
+    if (hit && /^(?:image|application\/pdf)\//i.test(hit.mime || '')) markOrig(el, attr, hit.url);
+  });
+  doc.querySelectorAll('link[rel~="icon"][href], link[rel~="apple-touch-icon"][href]').forEach((el) => {
+    const hit = lookupImageAsset(project, el.getAttribute('href'), baseDir);
+    if (hit) markOrig(el, 'href', hit.url);
+  });
+  // Inline SVG <image href="..."> and <use href="sprite.svg#id">
+  doc.querySelectorAll('image').forEach((el) => {
+    for (const attr of ['href', 'xlink:href']) {
+      if (el.hasAttribute(attr)) {
+        const hit = lookupImageAsset(project, el.getAttribute(attr), baseDir);
+        if (hit) markOrig(el, attr, hit.url);
       }
-    });
-  }
+    }
+  });
+  // CSS url(...) / @import in linked styles (already rewritten), <style> blocks (head + body), and style=""
+  doc.querySelectorAll('style').forEach((style) => {
+    if (style.hasAttribute('data-webneo-inline')) return;    // linked CSS already rewritten with its own dir
+    const css = style.textContent || '';
+    if (!/url\s*\(|@import/i.test(css)) return;
+    const inHead = !!(doc.head && doc.head.contains(style));
+    if (!inHead) style.setAttribute('data-webneo-orig-css', css);
+    style.textContent = rewriteCssText(css, project, baseDir);
+  });
+  doc.querySelectorAll('[style]').forEach((el) => {
+    const raw = el.getAttribute('style') || '';
+    if (!/url\s*\(/i.test(raw)) return;
+    const next = rewriteCssAssetUrls(raw, project, baseDir);
+    if (next !== raw) markOrig(el, 'style', next);
+  });
+  inlineSvgUses(doc, project, baseDir);
 }
 
 /** Parse the entry HTML and inline local <link>/<script src> files from the project. */
@@ -646,7 +797,7 @@ export function buildDoc(project, htmlPath, sourceOverride) {
     if (ref && files[ref] !== undefined) {
       const style = doc.createElement('style');
       style.setAttribute('data-webneo-inline', ref);
-      style.textContent = rewriteCssAssetUrls(files[ref], project, dirOf(ref));
+      style.textContent = rewriteCssText(files[ref], project, dirOf(ref));
       link.replaceWith(style);
     }
   });
@@ -826,8 +977,10 @@ export async function buildPreviewHtml(project, opts = {}) {
     appendRuntime(doc, RUNTIME_NAV_GUARD);
     if (mode === 'visual' && !phpInfo) appendRuntime(doc, RUNTIME_VISUAL);
   } else {
-    doc.querySelectorAll('[data-webneo-orig-src], [data-webneo-orig-srcset], [data-webneo-orig-poster]').forEach((el) => {
-      ['src', 'srcset', 'poster'].forEach((attr) => el.removeAttribute('data-webneo-orig-' + attr));
+    doc.querySelectorAll('*').forEach((el) => {
+      for (const attr of [...el.attributes]) {
+        if (attr.name.indexOf('data-webneo-orig-') === 0) el.removeAttribute(attr.name);
+      }
     });
   }
   let html = '<!DOCTYPE html>\n' + doc.documentElement.outerHTML;

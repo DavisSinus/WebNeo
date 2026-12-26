@@ -105,11 +105,28 @@ export async function unzipBytes(bytes, limits = ZIP_LIMITS) {
   return out;
 }
 
-const BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|bmp|avif|woff2?|ttf|otf|eot|mp3|wav|ogg|mp4|webm|pdf|zip|apk|aab|jar|wasm)$/i;
+const BINARY_EXT = /\.(png|apng|jpe?g|jfif|gif|webp|ico|bmp|avif|woff2?|ttf|otf|eot|mp3|wav|ogg|mp4|webm|pdf|zip|apk|aab|jar|wasm)$/i;
 
-/** Split extracted entries into text files (project files map) + skipped binaries. */
+const BINARY_MIME = {
+  png: 'image/png', apng: 'image/apng', jpg: 'image/jpeg', jpeg: 'image/jpeg', jfif: 'image/jpeg',
+  gif: 'image/gif', webp: 'image/webp', ico: 'image/x-icon', bmp: 'image/bmp', avif: 'image/avif',
+  woff2: 'font/woff2', woff: 'font/woff', ttf: 'font/ttf', otf: 'font/otf', eot: 'application/vnd.ms-fontobject',
+  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', mp4: 'video/mp4', webm: 'video/webm',
+  pdf: 'application/pdf', zip: 'application/zip', apk: 'application/vnd.android.package-archive',
+  aab: 'application/octet-stream', jar: 'application/java-archive', wasm: 'application/wasm',
+};
+
+function bytesToB64(bytes) {
+  let s = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) s += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  return btoa(s);
+}
+
+/** Split extracted entries into text files + binary assets (images / icon fonts / media). */
 export function entriesToFiles(entries) {
   const files = {};
+  const binaries = {};
   const skipped = [];
   const rejected = [...(entries.rejected || [])];
   for (const e of entries) {
@@ -118,14 +135,20 @@ export function entriesToFiles(entries) {
     if (/(^|\/)(\.DS_Store|Thumbs\.db)$/.test(e.name)) continue;
     const safe = sanitizeZipPath(e.name);       // defense in depth (imported entry arrays can come from anywhere)
     if (!safe) { rejected.push(e.name); continue; }
-    if (BINARY_EXT.test(safe)) { skipped.push(safe); continue; }
+    if (BINARY_EXT.test(safe)) {
+      const ext = safe.split('.').pop().toLowerCase();
+      const bytes = e.data instanceof Uint8Array ? e.data : new Uint8Array(e.data || []);
+      binaries[safe] = { mime: BINARY_MIME[ext] || 'application/octet-stream', size: bytes.length, b64: bytesToB64(bytes) };
+      continue;
+    }
     try {
       files[safe] = utf8.decode(e.data);
     } catch {
-      skipped.push(safe);
+      const bytes = e.data instanceof Uint8Array ? e.data : new Uint8Array(e.data || []);
+      binaries[safe] = { mime: 'application/octet-stream', size: bytes.length, b64: bytesToB64(bytes) };
     }
   }
-  return { files, skipped, rejected };
+  return { files, binaries, skipped, rejected };
 }
 
 /** Drop a single wrapping folder (`site/index.html` → `index.html`) when every entry shares it. */
@@ -137,4 +160,14 @@ export function stripCommonRoot(files) {
   const out = {};
   for (const p of paths) out[p.slice(first.length + 1)] = files[p];
   return out;
+}
+
+/** Same common-root stripping for the binaries map; root is derived from files + binaries together. */
+export function stripCommonRootPair(files, binaries) {
+  const all = [...Object.keys(files), ...Object.keys(binaries)].filter((p) => !p.startsWith('__MACOSX/'));
+  if (!all.length) return { files, binaries };
+  const first = all[0].split('/')[0];
+  if (!all.every((p) => p.includes('/') && p.split('/')[0] === first)) return { files, binaries };
+  const cut = (src) => { const out = {}; for (const p of Object.keys(src)) if (p.startsWith(first + '/')) out[p.slice(first.length + 1)] = src[p]; return out; };
+  return { files: cut(files), binaries: cut(binaries) };
 }

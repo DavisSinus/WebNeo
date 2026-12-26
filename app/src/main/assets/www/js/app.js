@@ -24,7 +24,7 @@ import {
   MANIFEST_NAME, WEBAPP_SOURCE_DIR, createWebappManifest, readWebappManifest, writeWebappManifest,
   scaffoldWebappFiles, flattenWebappProject, webappEntryPath, isValidPackageName,
 } from './manifest.js';
-import { unzipBytes, entriesToFiles, stripCommonRoot } from './zip-import.js';
+import { unzipBytes, entriesToFiles, stripCommonRootPair } from './zip-import.js';
 import { attachLsp, ensureLspFor, ensureLspForProject, problemsFor as lspProblems, lspActiveModes, lspInterface, refreshModelDiagnostics } from './lsp.js';
 
 const $ = (id) => document.getElementById(id);
@@ -588,9 +588,11 @@ async function importZipProject(file) {
   toast('正在解压…', { duration: 1200 });
   try {
     const entries = await unzipBytes(new Uint8Array(await file.arrayBuffer()));
-    const { files: rawFiles, skipped, rejected } = entriesToFiles(entries);
+    const { files: rawFiles, binaries: rawBinaries, skipped, rejected } = entriesToFiles(entries);
     if (rejected.length) console.warn('[WebNeo] 导入时忽略了不安全的条目：', rejected.slice(0, 10));
-    let files = stripCommonRoot(rawFiles);
+    const stripped = stripCommonRootPair(rawFiles, rawBinaries || {});
+    const files = stripped.files;
+    const binaries = stripped.binaries || {};
     if (!Object.keys(files).length) { toast('压缩包里没有可识别的文本文件', { type: 'error' }); return; }
     const manifest = readWebappManifest(files);
     const baseName = file.name.replace(/\.zip$/i, '') || '导入的项目';
@@ -607,7 +609,7 @@ async function importZipProject(file) {
     const project = createProject({
       name: manifest?.appName || baseName,
       description: `从 ${file.name} 导入`,
-      files, entry,
+      files, binaries, entry,
       icon: appType === 'webapp' ? 'android' : 'folder_special',
       appType,
       appName: manifest?.appName || baseName,
@@ -619,7 +621,8 @@ async function importZipProject(file) {
     await saveProject(project);
     state.projects.unshift(project);
     await openProject(project.id, { go: true });
-    const extra = (skipped.length ? `，已跳过 ${skipped.length} 个二进制文件` : '') + (rejected.length ? `，已忽略 ${rejected.length} 个不安全条目` : '');
+    const binCount = Object.keys(binaries).length;
+    const extra = (binCount ? `，含 ${binCount} 个图片/字体资源` : '') + (skipped.length ? `，已跳过 ${skipped.length} 个文件` : '') + (rejected.length ? `，已忽略 ${rejected.length} 个不安全条目` : '');
     toast(`已导入「${project.name}」${extra}`, { type: 'success' });
   } catch (err) {
     console.error(err);
@@ -940,16 +943,37 @@ function base64ToBlob(b64, mime = 'application/octet-stream') {
   return new Blob([bytes], { type: mime });
 }
 
+const IMAGE_MIME_BY_EXT = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', jfif: 'image/jpeg',
+  png: 'image/png', apng: 'image/apng', gif: 'image/gif', webp: 'image/webp',
+  bmp: 'image/bmp', avif: 'image/avif', ico: 'image/x-icon', svg: 'image/svg+xml',
+};
+const EXT_MIME = {
+  ...IMAGE_MIME_BY_EXT,
+  woff2: 'font/woff2', woff: 'font/woff', ttf: 'font/ttf', otf: 'font/otf', eot: 'application/vnd.ms-fontobject',
+  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', mp4: 'video/mp4', webm: 'video/webm',
+};
+
+/** Extension wins over the picker-provided MIME so png/gif/apng/webp are never mislabeled as jpeg. */
+function mimeFromPath(path, fallback = '') {
+  const ext = String(path || '').split('.').pop().toLowerCase();
+  return EXT_MIME[ext] || fallback || 'application/octet-stream';
+}
+
+function binaryMime(path, rec) {
+  return mimeFromPath(path, rec && rec.mime);
+}
+
 function binaryBlob(path) {
   const rec = binariesOf(state.project)[path];
   if (!rec) return null;
-  return base64ToBlob(rec.b64, rec.mime);
+  return base64ToBlob(rec.b64, binaryMime(path, rec));
 }
 
 function binaryKind(path) {
   const ext = String(path).split('.').pop().toLowerCase();
   if (ext === 'apk') return 'apk';
-  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext)) return 'image';
+  if (Object.prototype.hasOwnProperty.call(IMAGE_MIME_BY_EXT, ext)) return 'image';
   if (ext === 'zip') return 'zip';
   return 'file';
 }
@@ -995,11 +1019,11 @@ function hydrateTreeThumbs(host) {
     img.addEventListener('error', () => {
       if (!triedData) {
         triedData = true;
-        try { img.src = `data:${rec.mime || 'image/png'};base64,${rec.b64}`; return; } catch { /* */ }
+        try { img.src = `data:${mimeFromPath(path, rec.mime)};base64,${rec.b64}`; return; } catch { /* */ }
       }
       img.remove();
     }, { once: true });
-    img.src = url || `data:${rec.mime || 'image/png'};base64,${rec.b64}`;
+    img.src = url || `data:${mimeFromPath(path, rec.mime)};base64,${rec.b64}`;
   });
 }
 
@@ -1019,7 +1043,8 @@ function openImagePreview(path) {
   } catch (err) {
     console.warn('[WebNeo] image preview blob failed:', err);
   }
-  const dataUrl = `data:${rec.mime || 'image/png'};base64,${rec.b64}`;
+  const imgMime = binaryMime(path, rec);
+  const dataUrl = `data:${imgMime};base64,${rec.b64}`;
   img.onerror = () => {
     if (img.getAttribute('src') !== dataUrl) {
       try { img.src = dataUrl; return; } catch { /* */ }
@@ -1032,7 +1057,7 @@ function openImagePreview(path) {
   const name = $('imageViewerName');
   if (name) name.textContent = path.split('/').pop();
   const meta = $('imageViewerMeta');
-  if (meta) meta.textContent = `${rec.mime || 'image'} · ${formatBytes(rec.size || rec.b64.length * 0.75)}`;
+  if (meta) meta.textContent = `${imgMime} · ${formatBytes(rec.size || rec.b64.length * 0.75)}`;
   layer.classList.add('open');
   layer.setAttribute('aria-hidden', 'false');
 }
@@ -1108,7 +1133,7 @@ async function putBinary(path, blob) {
   const b64 = await blobToBase64(blob);
   state.project.binaries = {
     ...binariesOf(state.project),
-    [path]: { mime: blob.type || 'application/octet-stream', size: blob.size, b64 },
+    [path]: { mime: mimeFromPath(path, blob.type || 'application/octet-stream'), size: blob.size, b64 },
   };
   markDirty();
   await saveProject(state.project);
