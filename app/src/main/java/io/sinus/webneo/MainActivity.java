@@ -159,7 +159,7 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setTextZoom(100);
-        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        s.setCacheMode(WebSettings.LOAD_NO_CACHE);
         s.setLoadWithOverviewMode(false);
         s.setUseWideViewPort(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -346,7 +346,9 @@ public class MainActivity extends Activity {
             InputStream in = getAssets().open(ASSET_ROOT + "/" + path);
             Map<String, String> headers = new HashMap<String, String>();
             headers.put("Access-Control-Allow-Origin", "*");
-            headers.put("Cache-Control", "no-cache");
+            headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
+            headers.put("Pragma", "no-cache");
+            headers.put("Expires", "0");
             // Cross-origin isolation → SharedArrayBuffer for the bundled PHP 8.4 (php-wasm) runtime.
             // COEP is `credentialless` (not require-corp) so preview pages can still load external
             // images / scripts / CDNs that don't send CORP headers.

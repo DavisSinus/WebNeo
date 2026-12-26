@@ -977,16 +977,29 @@ function hydrateTreeThumbs(host) {
   revokeTreeThumbs();
   host.querySelectorAll('img[data-thumb-path]').forEach((img) => {
     const path = img.dataset.thumbPath;
-    const blob = binaryBlob(path);
-    if (!blob) return;
-    const url = URL.createObjectURL(blob);
-    treeThumbUrls.push(url);
+    const rec = binariesOf(state.project)[path];
+    if (!rec || !rec.b64) return;
+    let url = '';
+    try {
+      const blob = binaryBlob(path);
+      if (blob) url = URL.createObjectURL(blob);
+    } catch (err) {
+      console.warn('[WebNeo] tree thumb blob failed:', err);
+    }
+    if (url) treeThumbUrls.push(url);
     img.addEventListener('load', () => {
       img.classList.add('loaded');
       img.closest('.mt-ic-wrap')?.classList.add('has-thumb');
     }, { once: true });
-    img.addEventListener('error', () => { img.remove(); }, { once: true });
-    img.src = url;
+    let triedData = false;
+    img.addEventListener('error', () => {
+      if (!triedData) {
+        triedData = true;
+        try { img.src = `data:${rec.mime || 'image/png'};base64,${rec.b64}`; return; } catch { /* */ }
+      }
+      img.remove();
+    }, { once: true });
+    img.src = url || `data:${rec.mime || 'image/png'};base64,${rec.b64}`;
   });
 }
 
@@ -994,26 +1007,41 @@ let imageViewerUrl = '';
 function openImagePreview(path) {
   if (!state.project) return;
   const rec = binariesOf(state.project)[path];
-  if (!rec) return;
-  const blob = binaryBlob(path);
-  if (!blob) { toast('无法读取图片', { type: 'error' }); return; }
-  if (imageViewerUrl) { try { URL.revokeObjectURL(imageViewerUrl); } catch { /* */ } }
-  imageViewerUrl = URL.createObjectURL(blob);
+  if (!rec || !rec.b64) { toast('图片数据不存在', { type: 'error' }); return; }
   const img = $('imageViewerImg');
-  if (img) { img.src = imageViewerUrl; img.alt = path.split('/').pop(); }
+  const layer = $('imageViewer');
+  if (!img || !layer) { toast('图片查看器不可用', { type: 'error' }); return; }
+  if (imageViewerUrl) { try { URL.revokeObjectURL(imageViewerUrl); } catch { /* */ } imageViewerUrl = ''; }
+  let url = '';
+  try {
+    const blob = binaryBlob(path);
+    if (blob) url = URL.createObjectURL(blob);
+  } catch (err) {
+    console.warn('[WebNeo] image preview blob failed:', err);
+  }
+  const dataUrl = `data:${rec.mime || 'image/png'};base64,${rec.b64}`;
+  img.onerror = () => {
+    if (img.getAttribute('src') !== dataUrl) {
+      try { img.src = dataUrl; return; } catch { /* */ }
+    }
+    toast('图片加载失败', { type: 'error' });
+  };
+  if (url) { imageViewerUrl = url; img.src = url; }
+  else img.src = dataUrl;
+  img.alt = path.split('/').pop();
   const name = $('imageViewerName');
   if (name) name.textContent = path.split('/').pop();
   const meta = $('imageViewerMeta');
-  if (meta) meta.textContent = `${rec.mime || 'image'} · ${formatBytes(rec.size || blob.size)}`;
-  const layer = $('imageViewer');
-  if (layer) { layer.classList.add('open'); layer.setAttribute('aria-hidden', 'false'); }
+  if (meta) meta.textContent = `${rec.mime || 'image'} · ${formatBytes(rec.size || rec.b64.length * 0.75)}`;
+  layer.classList.add('open');
+  layer.setAttribute('aria-hidden', 'false');
 }
 
 function closeImagePreview() {
   const layer = $('imageViewer');
   if (layer) { layer.classList.remove('open'); layer.setAttribute('aria-hidden', 'true'); }
   const img = $('imageViewerImg');
-  if (img) img.removeAttribute('src');
+  if (img) { img.onerror = null; img.removeAttribute('src'); }
   if (imageViewerUrl) { try { URL.revokeObjectURL(imageViewerUrl); } catch { /* */ } imageViewerUrl = ''; }
 }
 
