@@ -8,6 +8,7 @@ import {
   exportAllData, uid, debounce, DEFAULT_SEED, unlockSettingsSecrets, secretsSettled,
 } from './store.js';
 import { projectHasPhp, phpFiles, phpEntryFor, previewEntryFor } from './php.js';
+import { patchPhpVisualFiles } from './php-visual.js';
 import { TEMPLATES, TEMPLATE_CATEGORIES, getTemplate, templateGroups, instantiateTemplateFiles } from './templates.js';
 import {
   esc, toast, openSheet, actionSheet, confirmDialog, promptDialog, relTime, formatBytes,
@@ -2515,8 +2516,30 @@ function initVisual() {
       getProject: () => state.project,
       getHtmlPath: () => state.project?.entry,
       getSourceHtml: () => state.project?.files?.[state.project?.entry] ?? '',
+      isPhpVisual: () => !!phpPreviewTarget(state.project),
+      applyPhpBody: (beforeHtml, afterHtml, opts = {}) => {
+        if (!state.project) return { updated: null, rejected: [] };
+        const res = patchPhpVisualFiles(state.project.files, beforeHtml, afterHtml);
+        if (res.updated) {
+          for (const [path, src] of Object.entries(res.updated)) {
+            state.project.files[path] = src;
+            if (editor && state.activeFile === path) {
+              state._suppressEditorChange = true;
+              try { editor.updateContent(path, src); } catch { /* */ }
+              state._suppressEditorChange = false;
+            }
+          }
+          markDirty();
+          schedulePreviewSync();
+          for (const path of Object.keys(res.updated)) {
+            pluginHost?.dispatchHooks('visualCommit', { project: state.project, path });
+          }
+        }
+        return res;
+      },
       setHtml: (html, opts = {}) => {
         if (!state.project) return;
+        if (phpPreviewTarget(state.project)) return; // PHP entries go through applyPhpBody (never overwrite PHP with rendered HTML)
         const path = state.project.entry;
         state.project.files[path] = html;
         if (editor && state.activeFile === path) {

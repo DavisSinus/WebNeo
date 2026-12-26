@@ -75,6 +75,7 @@ export class VisualEditor {
       onDeselect: () => this._handleDeselect(),
       onBody: (html, reason) => this._handleBody(html, reason),
       onRestored: () => { /* body message follows */ },
+      onNotice: (text) => { if (text) toast(text, { duration: 2600 }); },
     });
     this.els.undoBtn.addEventListener('click', () => this.undo());
     this.els.redoBtn.addEventListener('click', () => this.redo());
@@ -195,6 +196,21 @@ export class VisualEditor {
       if (!this.selected) { this._updateHistoryButtons(); }
       return;
     }
+    if (this.bridge.isPhpVisual?.()) {
+      const prev = this.lastBody;
+      let res = null;
+      try { res = this.bridge.applyPhpBody?.(prev, html, { silent: reason === 'restore' }); } catch (e) {
+        res = { rejected: [String(e && e.message ? e.message : e)] };
+      }
+      this.lastBody = html;
+      this._updateHistoryButtons();
+      if (res && res.rejected && res.rejected.length) {
+        toast(res.rejected[0], { duration: 2800 });
+        // Re-render from the PHP source so the live page matches what was actually saved.
+        setTimeout(() => this.render({ keepHistory: true }), 30);
+      }
+      return;
+    }
     if (reason === 'restore') {
       this.lastBody = html;
       this._restoring = false;
@@ -241,6 +257,16 @@ export class VisualEditor {
     this.selected = null;
     this.els.panel?.classList.remove('open', 'expanded');
     this._renderHeader(); this._renderTabs(); this._renderPanel();
+    if (this.bridge.isPhpVisual?.()) {
+      // PHP pages must be re-rendered (not injected as raw HTML) so PHP execution and local
+      // asset rewriting stay intact; the previous body is written back to the .php source first.
+      this._restoring = false;
+      try { this.bridge.applyPhpBody?.(this.lastBody, html, { silent: true }); } catch { /* ignore */ }
+      this.render({ keepHistory: true });
+      this._updateHistoryButtons();
+      toast('已恢复上一步', { duration: 1200 });
+      return;
+    }
     this.post({ cmd: 'restore', html });
     this._updateHistoryButtons();
     toast('已恢复上一步', { duration: 1200 });
@@ -334,7 +360,9 @@ export class VisualEditor {
       this.els.selTag.textContent = s.label || s.tag;
       this.els.selTag.classList.remove('empty');
       this.els.selTitle.textContent = `${s.rect.w}×${s.rect.h}px${s.hasChildren ? ` · ${s.childCount} 个子元素` : ''}`;
-      this.els.crumb.textContent = s.path.length > 46 ? '…' + s.path.slice(-46) : s.path;
+      this.els.crumb.textContent = s.locked
+        ? 'PHP 动态输出 · 该元素不可编辑，请选择静态 HTML 元素'
+        : (s.path.length > 46 ? '…' + s.path.slice(-46) : s.path);
     }
     const dis = !s || s.isBody;
     this.els.selActions.innerHTML = `
@@ -588,7 +616,7 @@ export class VisualEditor {
     const body = this.els.body;
     const text = s.text || '';
     body.innerHTML = `
-      <div class="vp-hint">${icon('edit')}<span>正在编辑 <b>&lt;${esc(s.tag)}&gt;</b> 的文字内容，修改会自动写回 HTML 源码。</span></div>
+      <div class="vp-hint">${icon('edit')}<span>正在编辑 <b>&lt;${esc(s.tag)}&gt;</b> 的文字内容，修改会自动写回 ${s.php ? 'PHP（仅静态文本）' : 'HTML'} 源码。</span></div>
       <textarea class="inp vp-textarea" id="vpText" placeholder="输入文本内容…" ${s.isBody ? 'disabled' : ''}>${esc(text)}</textarea>
       ${s.hasChildren ? `<p class="vp-note warn">${icon('warning')}<span>该元素包含 ${s.childCount} 个子元素。直接输入文本会替换它的全部内容（包括子元素），请谨慎操作。</span></p>` : ''}
       ${s.isBody ? `<p class="vp-note">${icon('info')}<span>body 不支持直接编辑文本，请选择内部元素。</span></p>` : ''}

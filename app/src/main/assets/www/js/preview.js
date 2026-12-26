@@ -3,6 +3,7 @@
 // relative links keep working inside a sandboxed iframe.
 import { esc } from './ui.js';
 import { projectHasPhp, phpEntryFor, phpAutoEntry, runPhpProject } from './php.js';
+import { instrumentPhpVisualProject } from './php-visual.js';
 
 /* ------------------------------ runtime scripts ------------------------------ */
 
@@ -101,6 +102,11 @@ const RUNTIME_VISUAL = `(function () {
   var boxEl = null, labelEl = null;
   var CONTAINER_TAGS = { DIV:1, SECTION:1, MAIN:1, HEADER:1, FOOTER:1, NAV:1, ASIDE:1, ARTICLE:1, UL:1, OL:1, FORM:1, BODY:1, FIGURE:1, DETAILS:1, BLOCKQUOTE:1 };
   var VOID_TAGS = { IMG:1, INPUT:1, BR:1, HR:1, META:1, LINK:1, SOURCE:1, EMBED:1, AREA:1, BASE:1, COL:1, TRACK:1, WBR:1 };
+  var PHP_MODE = !!window.__WEBNEO_PHP__;
+  function isLocked(el) {
+    return PHP_MODE && !!el && el !== document.body && !el.hasAttribute('data-webneo-phpsrc');
+  }
+  function phpNotice(text) { send({ kind: 'notice', text: text }); }
 
   function send(msg) { msg.source = 'webneo-visual'; try { parent.postMessage(msg, '*'); } catch (e) {} }
   function idOf(el) { var id = idMap.get(el); if (!id) { id = 'e' + (nextId++); idMap.set(el, id); elMap.set(id, el); } return id; }
@@ -171,6 +177,8 @@ const RUNTIME_VISUAL = `(function () {
       canEditText: (el.textContent || '').trim().length > 0 || el.children.length === 0,
       isContainer: isContainer(el),
       isBody: el === document.body,
+      php: PHP_MODE,
+      locked: isLocked(el) || (PHP_MODE && el === document.body),
       rect: { w: Math.round(r.width), h: Math.round(r.height) },
       styles: (function () {
         function px(v) { var n = parseFloat(v); return isNaN(n) ? 0 : Math.round(n * 10) / 10; }
@@ -368,6 +376,7 @@ const RUNTIME_VISUAL = `(function () {
       case 'deselect': selected = null; updateOverlay(); break;
       case 'setStyle': {
         if (!el) return;
+        if (isLocked(el) || (PHP_MODE && el === document.body)) { phpNotice('该元素由 PHP 动态输出，无法写回源码；请选择页面中的静态 HTML 元素'); return; }
         var one = {}; one[m.prop] = m.value;
         applyStyleChanges(el, one);
         afterStyleOrAttr(el, false);
@@ -375,31 +384,37 @@ const RUNTIME_VISUAL = `(function () {
       }
       case 'setStyles':
         if (!el) return;
+        if (isLocked(el) || (PHP_MODE && el === document.body)) { phpNotice('该元素由 PHP 动态输出，无法写回源码；请选择页面中的静态 HTML 元素'); return; }
         applyStyleChanges(el, m.styles || {});
         afterStyleOrAttr(el, false);
         break;
       case 'setText':
         if (!el || el === document.body) return;
+        if (isLocked(el)) { phpNotice('该元素由 PHP 动态输出，无法写回源码；请选择页面中的静态 HTML 元素'); return; }
         el.textContent = m.text;
         afterStyleOrAttr(el, true);
         break;
       case 'setAttr':
         if (!el) return;
+        if (isLocked(el) || (PHP_MODE && el === document.body)) { phpNotice('该元素由 PHP 动态输出，无法写回源码；请选择页面中的静态 HTML 元素'); return; }
         if (m.value === '' || m.value === null) el.removeAttribute(m.name); else el.setAttribute(m.name, m.value);
         el.removeAttribute('data-webneo-orig-' + m.name);
         afterStyleOrAttr(el, true);
         break;
       case 'removeAttr':
         if (!el) return;
+        if (isLocked(el) || (PHP_MODE && el === document.body)) { phpNotice('该元素由 PHP 动态输出，无法写回源码；请选择页面中的静态 HTML 元素'); return; }
         el.removeAttribute(m.name);
         afterStyleOrAttr(el, true);
         break;
       case 'insert': {
+        if (PHP_MODE) { phpNotice('PHP 页面暂不支持新增/删除/移动元素，支持修改样式、文字与属性'); return; }
         var node = insertHtml(el, m.html, m.position || 'inside');
         if (node) { select(node); scheduleBody('structure'); sendInfo(node); }
         break;
       }
       case 'duplicate': {
+        if (PHP_MODE) { phpNotice('PHP 页面暂不支持新增/删除/移动元素，支持修改样式、文字与属性'); return; }
         if (!el || el === document.body || !el.parentNode) return;
         var clone = el.cloneNode(true);
         el.parentNode.insertBefore(clone, el.nextSibling);
@@ -407,6 +422,7 @@ const RUNTIME_VISUAL = `(function () {
         break;
       }
       case 'delete': {
+        if (PHP_MODE) { phpNotice('PHP 页面暂不支持新增/删除/移动元素，支持修改样式、文字与属性'); return; }
         if (!el || el === document.body || !el.parentNode) return;
         var parent = el.parentElement || document.body;
         el.remove();
@@ -414,6 +430,7 @@ const RUNTIME_VISUAL = `(function () {
         break;
       }
       case 'move': {
+        if (PHP_MODE) { phpNotice('PHP 页面暂不支持新增/删除/移动元素，支持修改样式、文字与属性'); return; }
         if (!el || el === document.body) return;
         var sib = m.dir === 'up' ? el.previousElementSibling : el.nextElementSibling;
         if (!sib) return;
@@ -939,8 +956,11 @@ export async function buildPreviewHtml(project, opts = {}) {
   const phpTarget = phpPreviewTarget(project, opts);
   if (phpTarget) {
     const req = opts.phpRequest || {};
+    // Visual mode executes an instrumented copy so rendered static elements keep a pointer back
+    // to their exact start tag in the .php source; previews/exports always run the untouched files.
+    const phpProject = mode === 'visual' ? instrumentPhpVisualProject(project) : project;
     try {
-      const res = await runPhpProject(project, {
+      const res = await runPhpProject(phpProject, {
         path: phpTarget,
         method: req.method || 'GET',
         body: req.body || {},
@@ -962,8 +982,9 @@ export async function buildPreviewHtml(project, opts = {}) {
 
   const { doc } = buildDoc(project, phpInfo ? phpInfo.path : (opts.htmlPath || undefined), sourceOverride);
   if (phpInfo) {
-    // PHP preview: route links/forms back to the PHP runtime (visual editing is disabled for PHP)
-    appendRuntime(doc, phpNavRuntime(phpInfo.path));
+    // PHP preview: route links/forms back to the PHP runtime. Visual editing suppresses navigation
+    // so tapping a link/button selects it instead of triggering a PHP request.
+    if (mode !== 'visual') appendRuntime(doc, phpNavRuntime(phpInfo.path));
     const s = doc.createElement('script');
     s.setAttribute('data-webneo-runtime', '1');
     s.textContent = `window.__WEBNEO_PHP__ = ${JSON.stringify({ path: phpInfo.path, method: phpInfo.method, exitCode: phpInfo.exitCode })};`;
@@ -975,11 +996,11 @@ export async function buildPreviewHtml(project, opts = {}) {
   if (mode !== 'export') {
     appendRuntime(doc, RUNTIME_CONSOLE);
     appendRuntime(doc, RUNTIME_NAV_GUARD);
-    if (mode === 'visual' && !phpInfo) appendRuntime(doc, RUNTIME_VISUAL);
+    if (mode === 'visual') appendRuntime(doc, RUNTIME_VISUAL);
   } else {
     doc.querySelectorAll('*').forEach((el) => {
       for (const attr of [...el.attributes]) {
-        if (attr.name.indexOf('data-webneo-orig-') === 0) el.removeAttribute(attr.name);
+        if (attr.name.indexOf('data-webneo-orig-') === 0 || attr.name === 'data-webneo-phpsrc') el.removeAttribute(attr.name);
       }
     });
   }
@@ -1061,6 +1082,7 @@ export class PreviewHost {
     this.onRestored = opts.onRestored;
     this.onPhpLoading = opts.onPhpLoading;
     this.onPhpLoaded = opts.onPhpLoaded;
+    this.onNotice = opts.onNotice;
     this.logs = [];
     this._onMessage = this._handleMessage.bind(this);
     window.addEventListener('message', this._onMessage);
@@ -1120,6 +1142,7 @@ export class PreviewHost {
       else if (m.kind === 'body') this.onBody?.(m.html, m.reason);
       else if (m.kind === 'visual-ready') this.onVisualReady?.();
       else if (m.kind === 'restored') this.onRestored?.();
+      else if (m.kind === 'notice') this.onNotice?.(m.text || '');
     }
   }
 
