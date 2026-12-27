@@ -1,5 +1,5 @@
 // WebNeo · Service Worker (app shell precache + runtime stale-while-revalidate cache)
-const VERSION = 'v1.7.3-beta3.1-php-visual';
+const VERSION = 'v1.7.4-beta3.1-editor-defaults';
 const CACHE = 'webneo-shell-' + VERSION;
 const PRECACHE = [
   './',

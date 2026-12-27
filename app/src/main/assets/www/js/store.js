@@ -11,13 +11,14 @@ export const DEFAULT_SEED = '#1E8FFF';
 const DEFAULT_SETTINGS = {
   themeMode: 'light',             // 'dark' | 'light' | 'system' (v1.2 default: light, IDE-style)
   seedColor: DEFAULT_SEED,            // MD3 dynamic color seed (WebNeo Blue)
-  fontSize: 14,
-  wordWrap: true,
+  fontSize: 12,
+  wordWrap: false,
   tabSize: 2,
   editorTheme: 'auto',            // 'auto' = WebNeo 明暗主题 | 'vs-dark' | 'vs' | 'hc-black' | 'hc-light' | custom id
   editorThemes: [],               // imported custom Monaco themes: [{ id, name, base, inherit, rules, colors }]
-  minimap: 'auto',                // 'auto' | 'on' | 'off'
+  minimap: 'off',                 // 'on' | 'off' (default off; the old 'auto' mode was removed)
   autoSave: true,
+  autoSaveInterval: 60,           // seconds: 30 | 60 | 180 | 300 (default 1 minute)
   autoRefresh: true,
   splitPreview: true,
   activeProjectId: null,
@@ -79,6 +80,16 @@ export function loadSettings() {
       merged.ai.apiKey = '';
       merged.ai.apiKeyEnc = parsed && parsed.ai && parsed.ai.apiKeyEnc ? parsed.ai.apiKeyEnc : null;
     }
+    // v1.8 editor defaults: font 12 / word wrap off / minimap off; migrate untouched legacy defaults once.
+    const editorDefaultsMigrate = !!(parsed && !parsed.editorDefaultsV2);
+    if (editorDefaultsMigrate) {
+      if (Number(merged.fontSize) === 14) merged.fontSize = 12;
+      if (merged.wordWrap === true) merged.wordWrap = false;
+      merged.editorDefaultsV2 = true;
+    }
+    if (merged.minimap === 'auto' || (merged.minimap !== 'on' && merged.minimap !== 'off')) merged.minimap = 'off';
+    if (![30, 60, 180, 300].includes(Number(merged.autoSaveInterval))) merged.autoSaveInterval = 60;
+    else merged.autoSaveInterval = Number(merged.autoSaveInterval);
     if (parsed && !parsed.uiV2) {
       // one-time migration for the v1.2 mobile UI rework:
       //  - the v1.0 default purple seed -> WebNeo Blue
@@ -94,6 +105,8 @@ export function loadSettings() {
       // migrate a legacy plaintext key: keep it in memory and re-seal it (+ strip from disk)
       merged.ai.apiKey = String(parsed.ai.apiKey);
       sealLegacyPlaintext(merged);
+    } else if (editorDefaultsMigrate) {
+      try { writeSettingsToDisk(merged); } catch { /* */ }
     }
     if (!merged.uiV2) merged.uiV2 = true;
     return merged;

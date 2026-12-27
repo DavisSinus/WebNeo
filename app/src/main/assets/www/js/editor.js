@@ -158,11 +158,9 @@ export function editorPreviewPalette(themeId = 'auto', customThemes = [], dark =
 }
 const MONACO_BUILTINS = new Set(['vs', 'vs-dark', 'hc-black', 'hc-light']);
 
-/** 解析 minimap 设置：'auto' 时仅桌面端启用，与旧行为一致。 */
+/** 解析 minimap 设置：仅 'on' 显示，默认关闭（旧 'auto' 档已移除，按关闭处理）。 */
 export function resolveMinimap(mode) {
-  if (mode === 'on') return true;
-  if (mode === 'off') return false;
-  return typeof window !== 'undefined' && window.innerWidth >= 1100 && !(window.matchMedia?.('(pointer: coarse)').matches);
+  return mode === 'on';
 }
 
 /** Coarse pointer / touch device (phone, tablet, Android WebView). */
@@ -326,7 +324,7 @@ export class EditorHost {
   async init(options = {}) {
     const monaco = await this.load();
     if (this.editor) return;
-    const fontSize = options.fontSize || 14;
+    const fontSize = options.fontSize || 12;
     this.themeId = options.themeId || 'auto';
     this.customThemes = Array.isArray(options.customThemes) ? options.customThemes : [];
     this.editor = monaco.editor.create(this.hostEl, {
@@ -340,7 +338,7 @@ export class EditorHost {
       letterSpacing: 0.1,
       tabSize: options.tabSize || 2,
       insertSpaces: true,
-      wordWrap: options.wordWrap === false ? 'off' : 'on',
+      wordWrap: options.wordWrap === true ? 'on' : 'off',
       wrappingIndent: 'indent',
       minimap: { enabled: resolveMinimap(options.minimap) },
       scrollBeyondLastLine: false,

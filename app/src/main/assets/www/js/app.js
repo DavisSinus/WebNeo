@@ -97,36 +97,89 @@ if (window.matchMedia) {
    Saving helpers
    ========================================================================== */
 
-const persistProject = debounce(async () => {
+const AUTO_SAVE_INTERVALS = [30, 60, 180, 300]; // seconds: 30s / 1m / 3m / 5m
+let autoSaveTimer = null;
+let saveInFlight = null;
+let editVersion = 0;
+
+function autoSaveSeconds() {
+  const v = Number(state.settings.autoSaveInterval);
+  return AUTO_SAVE_INTERVALS.includes(v) ? v : 60;
+}
+
+function cancelAutoSave() {
+  if (autoSaveTimer) { clearTimeout(autoSaveTimer); autoSaveTimer = null; }
+}
+
+function scheduleAutoSave() {
+  if (!state.project || !state.settings.autoSave) return;
+  if (autoSaveTimer) return;
+  autoSaveTimer = setTimeout(() => {
+    autoSaveTimer = null;
+    if (state.project && state.dirty) persistProject.flush();
+  }, autoSaveSeconds() * 1000);
+}
+
+async function saveProjectNow() {
   const project = state.project;
   if (!project) return;
+  if (saveInFlight) {
+    await saveInFlight.catch(() => {});
+    if (state.project !== project || !state.dirty) return;
+  }
+  const version = editVersion;
   state.saving = true;
   updateSavedStatus();
-  try {
-    await saveProject(project);
-    // keep in-memory list in sync
-    const idx = state.projects.findIndex((p) => p.id === project.id);
-    if (idx >= 0) state.projects[idx] = project; else state.projects.unshift(project);
-    if (state.project === project) {
-      state.dirty = false; state.saving = false;
-      state.dirtyFiles.clear();
-      updateTabDirtyUI();
+  const task = (async () => {
+    try {
+      await saveProject(project);
+      // keep in-memory list in sync
+      const idx = state.projects.findIndex((p) => p.id === project.id);
+      if (idx >= 0) state.projects[idx] = project; else state.projects.unshift(project);
+      if (state.project === project) {
+        state.saving = false;
+        if (version === editVersion) {
+          state.dirty = false;
+          state.dirtyFiles.clear();
+          updateTabDirtyUI();
+        }
+        updateSavedStatus();
+        if (state.dirty && state.settings.autoSave) scheduleAutoSave();
+      }
+      if (drawerOpen()) renderMobileTree();
+      pluginHost?.dispatchHooks('save', { project });
+    } catch (e) {
+      state.saving = false;
+      updateSavedStatus();
+      toast('保存失败：' + (e.message || e), { type: 'error' });
+    } finally {
+      if (saveInFlight === task) saveInFlight = null;
     }
-    updateSavedStatus();
-    if (drawerOpen()) renderMobileTree();
-    pluginHost?.dispatchHooks('save', { project });
-  } catch (e) {
-    state.saving = false;
-    updateSavedStatus();
-    toast('保存失败：' + (e.message || e), { type: 'error' });
-  }
-}, 450);
+  })();
+  saveInFlight = task;
+  await task;
+}
+
+// Auto-save entry point: schedules a save using the configured interval when auto-save is on.
+// `.flush()` saves immediately (manual save / project switch / page hide) regardless of the switch.
+const persistProject = Object.assign(
+  () => scheduleAutoSave(),
+  {
+    cancel: cancelAutoSave,
+    flush() {
+      cancelAutoSave();
+      if (!state.project || !state.dirty) return Promise.resolve();
+      return saveProjectNow();
+    },
+  },
+);
 
 function markDirty() {
   state.dirty = true;
+  editVersion++;
   updateSavedStatus();
   if (drawerOpen()) renderMobileTree();
-  persistProject();
+  if (state.settings.autoSave) scheduleAutoSave();
 }
 
 function updateSavedStatus() {
@@ -138,8 +191,8 @@ function updateSavedStatus() {
   else { el.textContent = '已保存'; el.className = ''; }
 }
 
-function saveNow(showToast = false) {
-  persistProject.flush?.();
+async function saveNow(showToast = false) {
+  await persistProject.flush?.();
   if (showToast) toast('项目已保存', { type: 'success', duration: 1400 });
 }
 
@@ -3244,7 +3297,8 @@ function openSettingsPage(section) {
   const s = state.settings;
   if (!Array.isArray(s.editorThemes)) s.editorThemes = [];
   if (!s.editorTheme) s.editorTheme = 'auto';
-  if (!s.minimap) s.minimap = 'auto';
+  if (s.minimap !== 'on' && s.minimap !== 'off') s.minimap = 'off';
+  if (!AUTO_SAVE_INTERVALS.includes(Number(s.autoSaveInterval))) s.autoSaveInterval = 60;
   const inner = $('settingsInner');
   inner.innerHTML = `
     <section class="set-card set-group" id="setAppearance">
@@ -3284,17 +3338,25 @@ function openSettingsPage(section) {
         <div class="set-text"><div class="set-label">字体大小</div><div class="set-desc"><span id="setFontVal">${s.fontSize}</span> px · 本地 Monaco</div></div>
         <div class="set-control" style="width:150px"><input type="range" min="12" max="20" step="1" value="${s.fontSize}" id="setFontSize" style="width:100%;accent-color:var(--md-sys-color-primary)"></div>
       </div>
-      <div class="set-row"><div class="set-text"><div class="set-label">自动换行</div><div class="set-desc">长代码行在编辑器内折行显示</div></div><div class="set-control"><md-switch id="setWordWrap" ${s.wordWrap ? 'selected' : ''}></md-switch></div></div>
+      <div class="set-row"><div class="set-text"><div class="set-label">自动换行</div><div class="set-desc">长代码行在编辑器内折行显示（默认关闭）</div></div><div class="set-control"><md-switch id="setWordWrap" ${s.wordWrap ? 'selected' : ''}></md-switch></div></div>
       <div class="set-row"><div class="set-text"><div class="set-label">Tab 宽度</div><div class="set-desc">缩进使用的空格数</div></div><div class="set-control"><div class="mini-seg" id="setTabSize"><button class="mini-opt ${s.tabSize === 2 ? 'active' : ''}" data-v="2">2 空格</button><button class="mini-opt ${s.tabSize === 4 ? 'active' : ''}" data-v="4">4 空格</button></div></div></div>
       <div class="set-row">
-        <div class="set-text"><div class="set-label">代码缩略图 Minimap</div><div class="set-desc">在编辑区右侧显示整份代码的缩略图；自动 = 仅桌面端显示</div></div>
+        <div class="set-text"><div class="set-label">代码缩略图 Minimap</div><div class="set-desc">在编辑区右侧显示整份代码的缩略图（默认关闭）</div></div>
         <div class="set-control"><div class="mini-seg" id="setMinimap">
-          <button class="mini-opt ${s.minimap === 'auto' ? 'active' : ''}" data-v="auto">自动</button>
           <button class="mini-opt ${s.minimap === 'on' ? 'active' : ''}" data-v="on">显示</button>
           <button class="mini-opt ${s.minimap === 'off' ? 'active' : ''}" data-v="off">隐藏</button>
         </div></div>
       </div>
-      <div class="set-row"><div class="set-text"><div class="set-label">自动保存</div><div class="set-desc">编辑后自动写入本机数据库</div></div><div class="set-control"><md-switch id="setAutoSave" ${s.autoSave ? 'selected' : ''}></md-switch></div></div>
+      <div class="set-row"><div class="set-text"><div class="set-label">自动保存</div><div class="set-desc">按设定的时间间隔自动写入本机数据库</div></div><div class="set-control"><md-switch id="setAutoSave" ${s.autoSave ? 'selected' : ''}></md-switch></div></div>
+      <div class="set-row set-row-stack">
+        <div class="set-text"><div class="set-label">自动保存间隔</div><div class="set-desc">自动保存的触发间隔，默认 1 分钟</div></div>
+        <div class="set-control set-control-full"><div class="mini-seg" id="setAutoSaveInterval">
+          <button class="mini-opt ${Number(s.autoSaveInterval) === 30 ? 'active' : ''}" data-v="30">30 秒</button>
+          <button class="mini-opt ${Number(s.autoSaveInterval) === 60 ? 'active' : ''}" data-v="60">1 分钟</button>
+          <button class="mini-opt ${Number(s.autoSaveInterval) === 180 ? 'active' : ''}" data-v="180">3 分钟</button>
+          <button class="mini-opt ${Number(s.autoSaveInterval) === 300 ? 'active' : ''}" data-v="300">5 分钟</button>
+        </div></div>
+      </div>
     </section>
 
     <section class="set-card set-group" id="setPreview">
@@ -3450,8 +3512,21 @@ function openSettingsPage(section) {
   }));
   body.querySelector('#setAutoSave').addEventListener('change', (e) => {
     state.settings.autoSave = e.target.selected;
-    persist(); updateSavedStatus();
+    persist();
+    if (state.settings.autoSave) {
+      if (state.dirty) persistProject();
+    } else {
+      persistProject.cancel?.();
+    }
+    updateSavedStatus();
   });
+  body.querySelectorAll('#setAutoSaveInterval .mini-opt').forEach((b) => b.addEventListener('click', () => {
+    body.querySelectorAll('#setAutoSaveInterval .mini-opt').forEach((x) => x.classList.toggle('active', x === b));
+    state.settings.autoSaveInterval = Number(b.dataset.v);
+    persist();
+    persistProject.cancel?.();
+    if (state.settings.autoSave && state.dirty) persistProject();
+  }));
 
   // Preview
   body.querySelector('#setAutoRefresh').addEventListener('change', (e) => {
@@ -4073,8 +4148,7 @@ async function exitProject() {
   closeMobileDrawer();
   const p = state.project;
   try {
-    persistProject.cancel?.();
-    if (p && state.dirty) { await saveProject(p); state.dirty = false; }
+    if (p) await persistProject.flush?.();
   } catch { /* */ }
   state.project = null;
   state.activeFile = null;
