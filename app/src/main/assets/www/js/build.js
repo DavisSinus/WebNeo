@@ -1,6 +1,7 @@
 // WebNeo · WebApp (PWA) packager: manifest, service worker, generated icons, ZIP writer
 import { download, esc, toast } from './ui.js';
 import { uid } from './store.js';
+import { readWebappManifest, MANIFEST_NAME } from './manifest.js';
 
 /* ------------------------------ CRC32 + ZIP (store) ------------------------------ */
 
@@ -255,30 +256,145 @@ self.addEventListener('fetch', (event) => {
 `;
 }
 
+function htmlAttrEscape(v) {
+  return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function normalizeHttpUrl(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  try {
+    const u = new URL(text);
+    if (!/^https?:$/i.test(u.protocol) || !u.hostname) return '';
+    return u.href;
+  } catch { return ''; }
+}
+
+function b64ToUint8(b64) {
+  const bin = atob(b64 || '');
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function findBinary(project, targetPath) {
+  const wanted = String(targetPath || '').replace(/^\/+/, '');
+  if (!wanted) return null;
+  const bins = (project && project.binaries) || {};
+  if (bins[wanted]) return { path: wanted, rec: bins[wanted] };
+  for (const [path, rec] of Object.entries(bins)) {
+    if (String(path).replace(/^\/+/, '') === wanted) return { path, rec };
+  }
+  return null;
+}
+
+function binaryDataUrl(rec, path) {
+  if (!rec || typeof rec.b64 !== 'string' || !rec.b64) return '';
+  const ext = String(path || '').split('.').pop().toLowerCase();
+  const mime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml' }[ext]
+    || rec.mime || 'application/octet-stream';
+  return `data:${mime};base64,${rec.b64}`;
+}
+
+function isDevAssetPath(path, entry) {
+  const clean = String(path || '').replace(/^\/+/, '');
+  if (!clean || clean === entry) return false;
+  const base = clean.split('/').pop().toLowerCase();
+  if (/\.(map|md)$/i.test(base)) return true;
+  if (/^(readme|license|licence|notice|changelog|authors|contributing)(\.|$)/i.test(base)) return true;
+  if (/(^|\/)docs?\//i.test(clean)) return true;
+  return false;
+}
+
+function injectHeadStart(html, snippet) {
+  const text = String(html ?? '');
+  if (!snippet) return text;
+  if (/<head\b[^>]*>/i.test(text)) return text.replace(/<head\b[^>]*>/i, (m) => `${m}\n${snippet}`);
+  return `${snippet}\n${text}`;
+}
+
+function injectBeforeBodyEnd(html, snippet) {
+  const text = String(html ?? '');
+  if (!snippet) return text;
+  if (/<\/body>/i.test(text)) return text.replace(/<\/body>/i, `${snippet}\n</body>`);
+  return `${text}\n${snippet}`;
+}
+
+function splashOverlayHtml(dataUrl) {
+  return `<style>#wn-pwa-splash{position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;background:#fff;transition:opacity .18s ease}#wn-pwa-splash img{max-width:100%;max-height:100%;object-fit:contain}</style><div id="wn-pwa-splash"><img alt=""></div><script>(function(){var el=document.getElementById('wn-pwa-splash');if(!el)return;el.querySelector('img').src=${JSON.stringify(dataUrl)};function hide(){if(!el)return;el.style.opacity='0';setTimeout(function(){if(el&&el.parentNode)el.parentNode.removeChild(el);},190);}if(document.readyState==='complete')setTimeout(hide,80);else window.addEventListener('load',function(){setTimeout(hide,80)});setTimeout(hide,5200);})();</script>`;
+}
+
 /**
  * Package the current project as an installable PWA (WebApp) ZIP.
+ * Every build field comes from WebappManifest.json when a manifest is present.
  * @returns {{ blob: Blob, filename: string, files: string[], totalBytes: number }}
  */
 export async function buildWebAppZip(project, config = {}) {
-  const name = (config.name || project.name || 'WebNeo App').trim().slice(0, 40);
-  const shortName = (config.shortName || name).trim().slice(0, 12);
-  const themeColor = config.themeColor || '#1E8FFF';
-  const description = (config.description || project.description || `${name} · 由 WebNeo 打包的 WebApp`).slice(0, 120);
+  const manifest = config.manifest || project.manifest || readWebappManifest(project.files) || null;
+  const rawUrl = String(manifest?.websiteUrl ?? config.websiteUrl ?? '').trim();
+  const websiteUrl = normalizeHttpUrl(rawUrl);
+  const packagingMode = String(manifest?.packagingMode || config.packagingMode || 'COMPILE').toUpperCase() === 'ONLINE' ? 'ONLINE' : 'COMPILE';
+  const resourceMode = String(manifest?.resourceMode || config.resourceMode || 'BUNDLED_ASSETS').toUpperCase() === 'REMOTE' ? 'REMOTE' : 'BUNDLED_ASSETS';
+  const startupPerformanceMode = ['BALANCED', 'SPEED', 'SIZE'].includes(String(manifest?.startupPerformanceMode || '').toUpperCase())
+    ? String(manifest.startupPerformanceMode).toUpperCase() : 'BALANCED';
+  const online = packagingMode === 'ONLINE';
+  const remote = resourceMode === 'REMOTE';
+  const sizeMode = startupPerformanceMode === 'SIZE';
 
-  const files = { ...project.files };
-  // entry must be index.html
-  const entryPath = project.entry && files[project.entry] !== undefined ? project.entry : (files['index.html'] !== undefined ? 'index.html' : Object.keys(files).find((f) => /\.html?$/i.test(f)));
-  if (!entryPath) throw new Error('项目里没有 HTML 文件，无法打包');
-  if (entryPath !== 'index.html') {
-    files['index.html'] = files[entryPath];
+  if (manifest) {
+    const pt = String(manifest.projectType || 'APK').toUpperCase();
+    if (pt !== 'PWA') throw new Error(`WebappManifest.json 的 projectType 为 ${pt}，不能打包 PWA（请改为 PWA 或选择编译 APK）`);
+  }
+  if (rawUrl && !websiteUrl) throw new Error('WebappManifest.json 的 websiteUrl 不是有效的 http/https 地址');
+  if (online && !websiteUrl) throw new Error('打包模式为 ONLINE，必须在 WebappManifest.json 中填写有效的 websiteUrl');
+  if (remote && !websiteUrl) throw new Error('资源模式为 REMOTE，必须在 WebappManifest.json 中填写有效的 websiteUrl');
+
+  const name = String(manifest?.appName || config.name || project.name || 'WebNeo App').trim().slice(0, 40) || 'WebNeo App';
+  const shortName = String(manifest?.shortName || config.shortName || name).trim().slice(0, 12) || name.slice(0, 12);
+  const themeColor = /^#[0-9a-fA-F]{6}$/.test(String(manifest?.themeColor || '').trim())
+    ? String(manifest.themeColor).trim()
+    : (config.themeColor || '#1E8FFF');
+  const description = String(manifest?.description || config.description || project.description || `${name} · 由 WebNeo 打包的 WebApp`).slice(0, 120);
+
+  const sourceFiles = { ...(project.files || {}) };
+  delete sourceFiles[MANIFEST_NAME];
+  let entryPath = project.entry && sourceFiles[project.entry] !== undefined
+    ? project.entry
+    : (sourceFiles['index.html'] !== undefined ? 'index.html' : Object.keys(sourceFiles).find((f) => /\.html?$/i.test(f)) || '');
+  if (!entryPath) {
+    if (!(online && remote)) throw new Error('项目里没有 HTML 文件，无法打包');
+  }
+  if (entryPath && /\.php$/i.test(entryPath)) throw new Error('PWA 打包不支持 PHP 入口，请改用静态 HTML 入口');
+
+  const webDir = String(manifest?.webSourcePath ?? project.sourceRoot ?? project.webSourcePath ?? '').replace(/^\/+|\/+$/g, '');
+  const flattenPath = (p) => {
+    let clean = String(p || '').replace(/^\/+/, '');
+    if (webDir && clean.startsWith(webDir + '/')) clean = clean.slice(webDir.length + 1);
+    return clean;
+  };
+  const binaries = [];
+  for (const [path, rec] of Object.entries(project.binaries || {})) {
+    let clean = String(path).replace(/^\/+/, '');
+    if (!clean || clean.includes('..') || clean.startsWith('build/')) continue;
+    if (!rec || typeof rec.b64 !== 'string' || !rec.b64) continue;
+    if (sizeMode && isDevAssetPath(clean, entryPath)) continue;
+    const rel = flattenPath(clean);
+    if (!rel) continue;
+    binaries.push({ srcPath: clean, path: rel, rec });
   }
 
-  // icons
+  // icons: manifest.iconPath has top priority, then remote favicon, then generated WebNeo icon.
   let icons = {};
-  const dataUrl = await pickIconSource(project);
-  if (dataUrl) {
-    const i192 = await roundedIconFromDataUrl(dataUrl, 192, themeColor);
-    const i512 = await roundedIconFromDataUrl(dataUrl, 512, themeColor);
+  let iconDataUrl = '';
+  if (manifest?.iconPath) {
+    const found = findBinary(project, manifest.iconPath);
+    iconDataUrl = found ? binaryDataUrl(found.rec, found.path) : '';
+    if (!iconDataUrl) throw new Error(`WebappManifest.json 的 iconPath 指向的图标不存在：${manifest.iconPath}`);
+  }
+  if (!iconDataUrl) iconDataUrl = await pickIconSource(project);
+  if (iconDataUrl) {
+    const i192 = await roundedIconFromDataUrl(iconDataUrl, 192, themeColor);
+    const i512 = await roundedIconFromDataUrl(iconDataUrl, 512, themeColor);
     if (i192 && i512) icons = { 'icons/icon-192.png': i192, 'icons/icon-512.png': i512 };
   }
   if (!icons['icons/icon-192.png']) {
@@ -289,12 +405,86 @@ export async function buildWebAppZip(project, config = {}) {
     };
   }
   const iconList = Object.keys(icons);
-  const manifest = {
+
+  // splash: manifest.splashImagePath is embedded as a data URL overlay on the entry page.
+  let splashDataUrl = '';
+  if (manifest?.splashImagePath) {
+    const found = findBinary(project, manifest.splashImagePath);
+    splashDataUrl = found ? binaryDataUrl(found.rec, found.path) : '';
+    if (!splashDataUrl) throw new Error(`WebappManifest.json 的 splashImagePath 指向的启动图不存在：${manifest.splashImagePath}`);
+  }
+
+  const outFiles = {};
+  let pwaStartUrl = './index.html';
+  if (online) {
+    // ONLINE: PWA start page is a same-origin launcher that opens websiteUrl.
+    // BUNDLED_ASSETS keeps the built project under offline/ as a fallback when the network is unavailable.
+    let offlineEntry = '';
+    if (!remote && entryPath) {
+      for (const [path, content] of Object.entries(sourceFiles)) {
+        const clean = String(path).replace(/^\/+/, '');
+        if (!clean || clean.startsWith('build/')) continue;
+        if (sizeMode && isDevAssetPath(clean, entryPath)) continue;
+        outFiles['offline/' + clean] = content;
+      }
+      offlineEntry = './offline/' + encodeURI(entryPath);
+    }
+    const target = htmlAttrEscape(websiteUrl);
+    const offlineLink = offlineEntry ? `<a class="wn-alt" href="${htmlAttrEscape(offlineEntry)}">离线打开内置版本</a>` : '';
+    outFiles['index.html'] = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(name)}</title><link rel="canonical" href="${target}"><style>html,body{height:100%;margin:0}body{display:grid;place-items:center;background:#faf9ff;color:#49454f;font-family:-apple-system,"PingFang SC",sans-serif}.wn-online{text-align:center;padding:24px}.wn-online b{display:block;font-size:16px;margin-bottom:8px}.wn-online a{display:inline-block;margin:6px;padding:10px 16px;border-radius:999px;background:#1e8fff;color:#fff;text-decoration:none}.wn-online a.wn-alt{background:#e7f0ff;color:#0b57d0}</style></head><body><div class="wn-online"><b>正在打开 ${esc(name)}…</b><a href="${target}">打开网站</a>${offlineLink}</div><script>if(navigator.onLine!==false){setTimeout(function(){location.replace(${JSON.stringify(websiteUrl)});},60);}</script></body></html>`;
+    pwaStartUrl = './index.html';
+  } else if (remote) {
+    if (!entryPath) throw new Error('资源模式为 REMOTE 且打包模式为 COMPILE，需要本地入口文件');
+    let html = String(sourceFiles[entryPath] ?? '');
+    html = injectHeadStart(html, `<base href="${htmlAttrEscape(websiteUrl.endsWith('/') ? websiteUrl : websiteUrl + '/')}">`);
+    if (websiteUrl) html = injectHead(html, `<link rel="canonical" href="${htmlAttrEscape(websiteUrl)}">`);
+    outFiles['index.html'] = html;
+    pwaStartUrl = './index.html';
+  } else {
+    // COMPILE + BUNDLED_ASSETS: full offline bundle.
+    for (const [path, content] of Object.entries(sourceFiles)) {
+      const clean = String(path).replace(/^\/+/, '');
+      if (!clean || clean.startsWith('build/')) continue;
+      if (sizeMode && isDevAssetPath(clean, entryPath)) continue;
+      outFiles[clean] = content;
+    }
+    pwaStartUrl = './' + encodeURI(entryPath || 'index.html');
+    if (websiteUrl && outFiles['index.html'] !== undefined) {
+      outFiles['index.html'] = injectHead(outFiles['index.html'], `<link rel="canonical" href="${htmlAttrEscape(websiteUrl)}">`);
+    }
+  }
+
+  // Inject PWA head tags into the start page.
+  let startHtmlKey = '';
+  if (online || remote) startHtmlKey = 'index.html';
+  else startHtmlKey = entryPath || 'index.html';
+  if (outFiles[startHtmlKey] !== undefined && typeof outFiles[startHtmlKey] === 'string') {
+    let html = outFiles[startHtmlKey];
+    const headSnippet = [
+      '<link rel="manifest" href="./manifest.webmanifest">',
+      `<meta name="theme-color" content="${esc(themeColor)}">`,
+      `<meta name="description" content="${esc(description)}">`,
+      websiteUrl ? `<link rel="canonical" href="${htmlAttrEscape(websiteUrl)}">` : '',
+      '<meta name="mobile-web-app-capable" content="yes">',
+      '<meta name="apple-mobile-web-app-capable" content="yes">',
+      '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">',
+      `<meta name="apple-mobile-web-app-title" content="${esc(shortName)}">`,
+      '<link rel="icon" type="image/png" href="./icons/icon-192.png">',
+      '<link rel="apple-touch-icon" href="./icons/icon-192.png">',
+      online ? '' : '<script>if("serviceWorker" in navigator && location.protocol.indexOf("http")===0){window.addEventListener("load",function(){navigator.serviceWorker.register("./sw.js").catch(function(){})});}<\/script>',
+    ].filter(Boolean).join('\n');
+    if (!/<link[^>]+rel=["']manifest["']/.test(html)) html = injectHead(html, headSnippet);
+    if (splashDataUrl) html = injectBeforeBodyEnd(html, splashOverlayHtml(splashDataUrl));
+    outFiles[startHtmlKey] = html;
+  }
+
+  const manifestPwa = {
+    id: manifest?.id || undefined,
     name,
     short_name: shortName,
     description,
     lang: 'zh-CN',
-    start_url: './index.html',
+    start_url: pwaStartUrl,
     scope: './',
     display: 'standalone',
     orientation: 'any',
@@ -306,61 +496,89 @@ export async function buildWebAppZip(project, config = {}) {
       type: 'image/png',
       purpose: p.includes('maskable') ? 'maskable' : 'any',
     })),
+    webneo: {
+      appName: name,
+      packageName: manifest?.packageName || project.packageName || '',
+      versionName: manifest?.versionName || '1.0',
+      versionCode: manifest?.versionCode || 1,
+      projectType: manifest?.projectType || 'PWA',
+      websiteUrl: websiteUrl || '',
+      webSourcePath: webDir,
+      entryFileName: manifest?.entryFileName || entryPath || 'index.html',
+      iconPath: manifest?.iconPath || '',
+      splashImagePath: manifest?.splashImagePath || '',
+      packagingMode, resourceMode, startupPerformanceMode,
+      createTime: manifest?.createTime ?? null,
+      createDate: manifest?.createDate || '',
+      lastModified: manifest?.lastModified ?? null,
+      generatedBy: manifest?.generatedBy || 'WebNeo IDE',
+    },
   };
 
-  const assetList = ['index.html', ...Object.keys(files).filter((f) => f !== 'index.html' && f !== entryPath).map((f) => encodeURI(f)), ...iconList, 'manifest.webmanifest'];
-  const version = simpleHash(name + JSON.stringify(Object.keys(files)) + Date.now()).slice(0, 8);
-  const sw = buildServiceWorker(version, assetList);
-  const headSnippet = [
-    '<link rel="manifest" href="./manifest.webmanifest">',
-    `<meta name="theme-color" content="${esc(themeColor)}">`,
-    `<meta name="description" content="${esc(description)}">`,
-    '<meta name="mobile-web-app-capable" content="yes">',
-    '<meta name="apple-mobile-web-app-capable" content="yes">',
-    '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">',
-    `<meta name="apple-mobile-web-app-title" content="${esc(shortName)}">`,
-    '<link rel="icon" type="image/png" href="./icons/icon-192.png">',
-    '<link rel="apple-touch-icon" href="./icons/icon-192.png">',
-    '<script>if("serviceWorker" in navigator && location.protocol.indexOf("http")===0){window.addEventListener("load",function(){navigator.serviceWorker.register("./sw.js").catch(function(){})});}<\/script>',
-  ].join('\n');
-  let html = files['index.html'];
-  // avoid double-injection if user previously exported and re-imported
-  if (!/<link[^>]+rel=["']manifest["']/.test(html)) html = injectHead(html, headSnippet);
-  files['index.html'] = html;
+  // Asset list for the service worker (local files only; skip remote references).
+  const bundledPaths = [];
+  for (const p of Object.keys(outFiles)) bundledPaths.push(encodeURI(p));
+  const binaryEntries = [];
+  if (!remote) {
+    const used = new Set(Object.keys(outFiles));
+    const binPrefix = online ? 'offline/' : '';
+    for (const b of binaries) {
+      const outPath = binPrefix + b.path;
+      if (used.has(outPath)) continue;
+      used.add(outPath);
+      binaryEntries.push({ path: outPath, data: b64ToUint8(b.rec.b64) });
+      bundledPaths.push(encodeURI(outPath));
+    }
+  }
+  const version = simpleHash(name + JSON.stringify(Object.keys(outFiles)) + Date.now()).slice(0, 8);
+  let sw = '';
+  if (!online) {
+    const assetList = [...new Set([...(pwaStartUrl.startsWith('http') ? [] : [encodeURI(pwaStartUrl.replace(/^\.\//, ''))]), ...bundledPaths, ...iconList, 'manifest.webmanifest'])];
+    sw = buildServiceWorker(version, assetList);
+  }
 
   const readme = `WebNeo WebApp 打包说明
 ========================
 
 应用名称：${name}
-入口文件：index.html
+入口文件：${manifest?.entryFileName || entryPath || 'index.html'}
+项目类型：${manifest?.projectType || 'PWA'}
+打包模式：${packagingMode}${packagingMode === 'ONLINE' ? `（${websiteUrl}）` : ''}
+资源模式：${resourceMode}
+启动性能模式：${startupPerformanceMode}
 
-这个压缩包是一个可离线运行的 PWA（渐进式 WebApp）。
+这个压缩包是一个 PWA（渐进式 WebApp）。
 1. 将解压后的全部文件部署到任意 HTTPS 静态服务器（如 GitHub Pages、Vercel、Netlify、Cloudflare Pages）。
-2. 在手机或桌面浏览器打开网址。
+2. 在手机或电脑上打开网址。
    · Android Chrome：菜单 →「添加到主屏幕 / 安装应用」
    · iPhone Safari：分享 →「添加到主屏幕」
    · 桌面 Chrome / Edge：地址栏右侧安装图标
-3. 安装后即可全屏运行，并在离线时继续访问（由 sw.js 缓存全部静态资源）。
+3. 安装后即可全屏运行${online ? '，启动时打开 websiteUrl 配置的网站' : '，并在离线时继续访问（由 sw.js 缓存本地资源）'}。
 
 文件清单：
-${Object.keys(files).concat(iconList, ['manifest.webmanifest', 'sw.js']).map((f) => '  - ' + f).join('\n')}
+${Object.keys(outFiles).concat(iconList, ['manifest.webmanifest']).concat(online ? [] : ['sw.js']).map((f) => '  - ' + f).join('\n')}
 
-由 WebNeo 生成。
+由 WebNeo 生成（${manifest?.generatedBy || 'WebNeo IDE'}）。
 `;
 
   const entries = [];
-  for (const [path, content] of Object.entries(files)) {
-    if (path === entryPath && entryPath !== 'index.html') continue;
-    entries.push({ path, data: content });
+  for (const [path, content] of Object.entries(outFiles)) {
+    const raw = content === undefined || content === null ? '' : content;
+    entries.push({ path, data: typeof raw === 'string' ? raw : raw });
   }
   for (const [path, bytes] of Object.entries(icons)) entries.push({ path, data: bytes });
-  entries.push({ path: 'manifest.webmanifest', data: JSON.stringify(manifest, null, 2) });
-  entries.push({ path: 'sw.js', data: sw });
+  for (const b of binaryEntries) entries.push({ path: b.path, data: b.data });
+  entries.push({ path: 'manifest.webmanifest', data: JSON.stringify(manifestPwa, null, 2) });
+  if (!online) entries.push({ path: 'sw.js', data: sw });
   entries.push({ path: 'README.txt', data: readme });
 
   const blob = createZip(entries);
   const filename = `webneo-${(shortName || 'app').replace(/[\\/:*?"<>|\s]+/g, '-')}-webapp.zip`;
-  return { blob, filename, files: entries.map((e) => e.path), totalBytes: blob.size, manifest };
+  return {
+    blob, filename, files: entries.map((e) => e.path), totalBytes: blob.size, manifest: manifestPwa,
+    projectType: manifest?.projectType || 'PWA', packagingMode, resourceMode, startupPerformanceMode,
+    websiteUrl: websiteUrl || '', splashApplied: !!splashDataUrl,
+  };
 }
 
 export function downloadWebApp(result) {

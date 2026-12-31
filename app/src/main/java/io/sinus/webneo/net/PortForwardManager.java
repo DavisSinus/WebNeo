@@ -130,9 +130,15 @@ public final class PortForwardManager {
             Thread b = pipe(uin, cout, up, client);
             a.start();
             b.start();
+            try { a.join(); } catch (InterruptedException ignored) { }
+            try { b.join(); } catch (InterruptedException ignored) { }
         } catch (IOException e) {
+            // handled in finally
+        } finally {
             closeQuietly(client);
             closeQuietly(upstream);
+            // Always release the client slot; otherwise 64 lifetime connections permanently
+            // exhaust the forward.
             synchronized (f.clients) { f.clients.remove(client); }
         }
     }
@@ -212,11 +218,23 @@ public final class PortForwardManager {
         }
         String path = pathAndQuery == null || pathAndQuery.isEmpty() ? "/" : pathAndQuery;
         if (!path.startsWith("/")) path = "/" + path;
-        // never let an encoded CR/LF or absolute URL sneak into the request line
-        if (path.contains(" ") || path.contains("\r") || path.contains("\n")) return textError(400, "Bad Request", "非法路径");
+        // Never let whitespace / CRLF / backslashes / control chars sneak into the request line.
+        if (path.length() > 8192) return textError(414, "URI Too Long", "路径过长");
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (c < 0x20 || c == 0x7f || c == '\\' || c == ' ') {
+                return textError(400, "Bad Request", "非法路径");
+            }
+        }
         HttpURLConnection conn = null;
         try {
-            URL url = new URL("http://" + f.targetHost + ":" + f.targetPort + path);
+            String hostForUrl = f.targetHost.indexOf(':') >= 0 ? "[" + f.targetHost + "]" : f.targetHost;
+            URL url = new URL("http://" + hostForUrl + ":" + f.targetPort + path);
+            // Defence in depth: the constructed URL must still point at the forwarded loopback target.
+            String urlHost = url.getHost() == null ? "" : url.getHost().replace("[", "").replace("]", "");
+            if (!"http".equalsIgnoreCase(url.getProtocol()) || url.getPort() != f.targetPort || !f.targetHost.equals(urlHost)) {
+                return textError(400, "Bad Request", "非法路径");
+            }
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod(m);
             conn.setInstanceFollowRedirects(false);
@@ -247,7 +265,11 @@ public final class PortForwardManager {
                 }
             }
             Map<String, String> headers = new HashMap<String, String>();
-            copyHeader(conn, headers, "Location");
+            String location = conn.getHeaderField("Location");
+            if (location != null) {
+                location = rewriteLoopbackLocation(location, f);
+                headers.put("Location", location);
+            }
             copyHeader(conn, headers, "Cache-Control");
             copyHeader(conn, headers, "ETag");
             headers.put("Access-Control-Allow-Origin", "*");
@@ -268,6 +290,24 @@ public final class PortForwardManager {
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    /** Keep redirects inside the virtual per-port host instead of leaking http://127.0.0.1:<port>. */
+    private static String rewriteLoopbackLocation(String location, Fwd f) {
+        String virtualBase = "https://p" + f.localPort + ".webneo.local";
+        String[] prefixes = new String[]{
+                "http://" + f.targetHost + ":" + f.targetPort,
+                "http://localhost:" + f.targetPort,
+                "http://127.0.0.1:" + f.targetPort,
+                "http://[::1]:" + f.targetPort
+        };
+        for (String prefix : prefixes) {
+            if (location.equalsIgnoreCase(prefix) || (location.length() > prefix.length() && location.regionMatches(true, 0, prefix, 0, prefix.length())
+                    && (location.charAt(prefix.length()) == '/' || location.charAt(prefix.length()) == '?' || location.charAt(prefix.length()) == '#'))) {
+                return virtualBase + location.substring(prefix.length());
+            }
+        }
+        return location;
     }
 
     private static void copyHeader(HttpURLConnection conn, Map<String, String> out, String name) {
@@ -305,12 +345,16 @@ public final class PortForwardManager {
             case 206: return "Partial Content";
             case 301: return "Moved Permanently";
             case 302: return "Found";
+            case 303: return "See Other";
             case 304: return "Not Modified";
+            case 307: return "Temporary Redirect";
+            case 308: return "Permanent Redirect";
             case 400: return "Bad Request";
             case 401: return "Unauthorized";
             case 403: return "Forbidden";
             case 404: return "Not Found";
             case 405: return "Method Not Allowed";
+            case 414: return "URI Too Long";
             case 500: return "Internal Server Error";
             case 502: return "Bad Gateway";
             case 503: return "Service Unavailable";
@@ -332,7 +376,8 @@ public final class PortForwardManager {
             o.put("localPort", f.localPort);
             o.put("tcpHost", "127.0.0.1");
             o.put("base", "/__port/" + f.localPort + "/");
-            o.put("url", "https://webneo.local/__port/" + f.localPort + "/");
+            o.put("url", "https://p" + f.localPort + ".webneo.local/");
+            o.put("legacyUrl", "https://webneo.local/__port/" + f.localPort + "/");
         } catch (Exception ignored) { }
         return o;
     }

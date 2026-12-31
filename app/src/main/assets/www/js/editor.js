@@ -1,6 +1,7 @@
 // WebNeo · local Monaco editor host (AMD build under vendor/monaco/vs, no CDN)
 import { fileLang } from './ui.js';
 import { attachMobileCursor } from './mobile-cursor.js';
+import { db } from './store.js';
 
 const DARK_THEME = 'webneo-dark';
 const LIGHT_THEME = 'webneo-light';
@@ -157,6 +158,160 @@ export function editorPreviewPalette(themeId = 'auto', customThemes = [], dark =
   return pal;
 }
 const MONACO_BUILTINS = new Set(['vs', 'vs-dark', 'hc-black', 'hc-light']);
+/** 编辑器可选字体；默认使用本地打包的 JetBrains Mono Regular。 */
+export const EDITOR_FONTS = [
+  {
+    id: 'jetbrains-mono', name: 'JetBrains Mono Regular', family: 'JetBrains Mono',
+    stack: "'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, 'Droid Sans Mono', monospace",
+  },
+  {
+    id: 'fira-code', name: 'Fira Code Regular', family: 'Fira Code',
+    stack: "'Fira Code', ui-monospace, 'SF Mono', Menlo, Consolas, 'Droid Sans Mono', monospace",
+  },
+  {
+    id: 'source-code-pro', name: 'Source Code Pro Regular', family: 'Source Code Pro',
+    stack: "'Source Code Pro', ui-monospace, 'SF Mono', Menlo, Consolas, 'Droid Sans Mono', monospace",
+  },
+  {
+    id: 'system-mono', name: '系统等宽字体', family: '',
+    stack: "ui-monospace, 'SF Mono', Menlo, Consolas, 'Droid Sans Mono', monospace",
+  },
+];
+export const DEFAULT_EDITOR_FONT = 'jetbrains-mono';
+
+export function resolveEditorFontId(id) {
+  return EDITOR_FONTS.some((f) => f.id === id) ? id : DEFAULT_EDITOR_FONT;
+}
+
+export function editorFontStack(id) {
+  const f = EDITOR_FONTS.find((x) => x.id === resolveEditorFontId(id)) || EDITOR_FONTS[0];
+  return f.stack;
+}
+
+/* ---------------------- 自定义导入字体（本机编辑器） ---------------------- */
+// 字体元数据保存在 settings.editorFonts（进入设置同步/备份），二进制以 base64 存在 kv 库
+// （native: filesDir 下的 kv JSON；浏览器: IndexedDB），避免把几 MB 的字体塞进 settings.json。
+export const CUSTOM_FONT_EXTENSIONS = ['ttf', 'otf', 'woff', 'woff2'];
+export const MAX_CUSTOM_FONT_BYTES = 16 * 1024 * 1024;
+const customFontFaces = new Map();
+
+function customFontFamily(meta) {
+  const raw = String((meta && meta.family) || '').replace(/[^A-Za-z0-9_-]/g, '');
+  return raw || `WebNeoCustom_${String((meta && meta.id) || 'font').replace(/[^A-Za-z0-9_-]/g, '')}`;
+}
+
+function customFontRecordKey(id) { return `font:${id}`; }
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64) {
+  const binary = atob(String(b64 || ''));
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+/** 把 settings.editorFonts 中的自定义字体同步进 EDITOR_FONTS（Monaco 选项与预览都读它）。 */
+export function registerCustomEditorFonts(metas) {
+  for (let i = EDITOR_FONTS.length - 1; i >= 0; i--) {
+    if (EDITOR_FONTS[i].custom) EDITOR_FONTS.splice(i, 1);
+  }
+  for (const m of Array.isArray(metas) ? metas : []) {
+    if (!m || !m.id) continue;
+    const family = customFontFamily(m);
+    EDITOR_FONTS.push({
+      id: m.id,
+      name: m.name || m.fileName || '自定义字体',
+      family,
+      custom: true,
+      stack: `'${family}', ui-monospace, 'SF Mono', Menlo, Consolas, 'Droid Sans Mono', monospace`,
+    });
+  }
+}
+
+/** 启动时从 kv 读取字体二进制并注册为 FontFace；某个字体损坏/丢失时跳过它。 */
+export async function loadCustomEditorFonts(metas) {
+  registerCustomEditorFonts(metas);
+  for (const m of Array.isArray(metas) ? metas : []) {
+    if (!m || !m.id || customFontFaces.has(m.id)) continue;
+    try {
+      const rec = await db.get('kv', customFontRecordKey(m.id));
+      const payload = rec && typeof rec === 'object' && rec.v !== undefined ? rec.v : rec;
+      if (!payload || !payload.base64) continue;
+      const bytes = base64ToBytes(payload.base64);
+      const face = new FontFace(customFontFamily(m), bytes.buffer, { weight: '400', style: 'normal', display: 'swap' });
+      await face.load();
+      document.fonts.add(face);
+      customFontFaces.set(m.id, face);
+    } catch (e) {
+      console.warn('[WebNeo] 自定义字体加载失败:', m.id, e);
+    }
+  }
+}
+
+/** 校验并导入一个本地字体文件：先验证能被 FontFace 解析，再落 kv 并返回元数据。 */
+export async function importCustomEditorFont(file) {
+  if (!file) throw new Error('没有选择字体文件');
+  const fileName = String(file.name || 'font');
+  const ext = (fileName.split('.').pop() || '').toLowerCase();
+  if (!CUSTOM_FONT_EXTENSIONS.includes(ext)) throw new Error('仅支持 TTF / OTF / WOFF / WOFF2 字体文件');
+  if (Number(file.size) > MAX_CUSTOM_FONT_BYTES) throw new Error(`字体文件过大（上限 ${Math.round(MAX_CUSTOM_FONT_BYTES / 1024 / 1024)} MB）`);
+  if (Number(file.size) < 12) throw new Error('字体文件为空或已损坏');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (!bytes.length) throw new Error('字体文件为空');
+  const id = `cf_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  const baseName = fileName.replace(/\.[^.]+$/, '').trim() || '自定义字体';
+  const family = `WebNeoCustom_${id}`;
+  const meta = { id, name: baseName, family, fileName, format: ext, size: bytes.length, addedAt: Date.now() };
+  let face;
+  try {
+    face = new FontFace(family, bytes.buffer.slice(0), { weight: '400', style: 'normal', display: 'swap' });
+    await face.load();
+  } catch (e) {
+    throw new Error('无法解析该字体文件，请确认它是完整的 TTF / OTF / WOFF / WOFF2 字体');
+  }
+  const base64 = bytesToBase64(bytes);
+  try {
+    await db.put('kv', { k: customFontRecordKey(id), v: { base64, format: ext, fileName, size: bytes.length } });
+  } catch (e) {
+    throw new Error('保存字体失败：' + (e && e.message ? e.message : e));
+  }
+  try { document.fonts.add(face); customFontFaces.set(id, face); } catch { /* 已在 fonts 中 */ }
+  return { meta, base64 };
+}
+
+/** 删除自定义字体的二进制与内存 FontFace。 */
+export async function removeCustomEditorFont(id) {
+  const face = customFontFaces.get(id);
+  if (face) {
+    try { document.fonts.delete(face); } catch { /* ignore */ }
+    customFontFaces.delete(id);
+  }
+  try { await db.delete('kv', customFontRecordKey(id)); } catch { /* ignore */ }
+  for (let i = EDITOR_FONTS.length - 1; i >= 0; i--) {
+    if (EDITOR_FONTS[i].id === id) EDITOR_FONTS.splice(i, 1);
+  }
+}
+
+/** 确保 @font-face 已下载并完成排版，再让 Monaco 测量字符宽度。 */
+export async function loadEditorFont(id) {
+  const f = EDITOR_FONTS.find((x) => x.id === resolveEditorFontId(id));
+  if (!f || !f.family || !document.fonts || !document.fonts.load) return;
+  try {
+    await Promise.race([
+      document.fonts.load(`400 12px "${f.family}"`),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]);
+  } catch { /* 字体加载失败时回退到下一字体 */ }
+}
+
 
 /** 解析 minimap 设置：仅 'on' 显示，默认关闭（旧 'auto' 档已移除，按关闭处理）。 */
 export function resolveMinimap(mode) {
@@ -274,6 +429,7 @@ export class EditorHost {
     this.activePath = null;
     this.viewStates = new Map();
     this.dark = true;
+    this.fontId = DEFAULT_EDITOR_FONT;
     this.themeId = 'auto';
     this.customThemes = [];
     this.ready = false;
@@ -325,6 +481,9 @@ export class EditorHost {
     const monaco = await this.load();
     if (this.editor) return;
     const fontSize = options.fontSize || 12;
+    const fontId = resolveEditorFontId(options.fontFamily);
+    this.fontId = fontId;
+    await loadEditorFont(fontId);
     this.themeId = options.themeId || 'auto';
     this.customThemes = Array.isArray(options.customThemes) ? options.customThemes : [];
     this.editor = monaco.editor.create(this.hostEl, {
@@ -332,7 +491,7 @@ export class EditorHost {
       language: 'html',
       theme: this._resolveThemeId(this.dark),
       automaticLayout: true,
-      fontFamily: "ui-monospace, 'SF Mono', 'JetBrains Mono', 'Cascadia Code', Menlo, Consolas, monospace",
+      fontFamily: editorFontStack(fontId),
       fontSize,
       lineHeight: Math.round(fontSize * 1.65),
       letterSpacing: 0.1,
@@ -408,9 +567,25 @@ export class EditorHost {
     if (this.monaco) this.monaco.editor.setTheme(this._resolveThemeId(dark, this.themeId, this.customThemes));
   }
 
+  setFontFamily(id) {
+    const resolved = resolveEditorFontId(id);
+    this.fontId = resolved;
+    if (!this.editor) return Promise.resolve();
+    const stack = editorFontStack(resolved);
+    this.editor.updateOptions({ fontFamily: stack });
+    return loadEditorFont(resolved).then(() => {
+      if (!this.editor || this.fontId !== resolved) return;
+      // Font metrics may have changed once the woff2 finished loading.
+      this.editor.updateOptions({ fontFamily: stack });
+      try { this.monaco?.editor?.remeasureFonts?.(); } catch { /* older Monaco */ }
+      this.editor.layout?.();
+    });
+  }
+
   setOptions(opts) {
     if (!this.editor) return;
     if (opts.fontSize) this.editor.updateOptions({ fontSize: opts.fontSize, lineHeight: Math.round(opts.fontSize * 1.65) });
+    if (opts.fontFamily !== undefined) this.setFontFamily(opts.fontFamily);
     if (opts.wordWrap !== undefined) this.editor.updateOptions({ wordWrap: opts.wordWrap ? 'on' : 'off' });
     if (opts.tabSize) this.editor.updateOptions({ tabSize: opts.tabSize });
     if (opts.minimap !== undefined) this.editor.updateOptions({ minimap: { enabled: resolveMinimap(opts.minimap) } });
@@ -500,6 +675,113 @@ export class EditorHost {
     const sel = this.editor.getSelection();
     this.editor.executeEdits('webneo', [{ range: sel, text, forceMoveMarkers: true }]);
     this.editor.focus();
+  }
+
+  getSelectedText() {
+    const model = this.editor?.getModel();
+    const sel = this.editor?.getSelection();
+    if (!model || !sel) return '';
+    try { return model.getValueInRange(sel); } catch { return ''; }
+  }
+
+  getCurrentLineNumber() {
+    return this.editor?.getPosition()?.lineNumber || 1;
+  }
+
+  getCurrentLineText() {
+    const model = this.editor?.getModel();
+    const line = this.editor?.getPosition()?.lineNumber;
+    if (!model || !line) return '';
+    try { return model.getLineContent(line); } catch { return ''; }
+  }
+
+  /** Current selection line range; when selection ends at column 1 of a later line, that trailing line is excluded. */
+  _selectedLineRange() {
+    const model = this.editor?.getModel();
+    const sel = this.editor?.getSelection();
+    if (!model || !sel) return null;
+    let startLine = sel.startLineNumber;
+    let endLine = sel.endLineNumber;
+    if (sel.endColumn === 1 && endLine > startLine) endLine -= 1;
+    startLine = Math.max(1, Math.min(model.getLineCount(), startLine));
+    endLine = Math.max(startLine, Math.min(model.getLineCount(), endLine));
+    return { model, startLine, endLine };
+  }
+
+  /** Delete whole selected/current line(s), including line breaks. */
+  deleteSelectedLines() {
+    const info = this._selectedLineRange();
+    if (!info || !this.editor) return false;
+    const { model, startLine, endLine } = info;
+    const lastLine = model.getLineCount();
+    try {
+      if (startLine === 1 && endLine >= lastLine) {
+        this.editor.executeEdits('webneo', [{ range: model.getFullModelRange(), text: '', forceMoveMarkers: true }]);
+        this.editor.setPosition({ lineNumber: 1, column: 1 });
+      } else if (endLine < lastLine) {
+        const sOff = model.getOffsetAt({ lineNumber: startLine, column: 1 });
+        const eOff = model.getOffsetAt({ lineNumber: endLine + 1, column: 1 });
+        const p0 = model.getPositionAt(sOff);
+        const p1 = model.getPositionAt(eOff);
+        this.editor.executeEdits('webneo', [{ range: new this.monaco.Range(p0.lineNumber, p0.column, p1.lineNumber, p1.column), text: '', forceMoveMarkers: true }]);
+        const next = Math.min(startLine, model.getLineCount());
+        this.editor.setPosition({ lineNumber: next, column: 1 });
+      } else {
+        // Deleting the tail of the file: remove the preceding newline plus all selected lines.
+        const prevLine = startLine - 1;
+        const sOff = model.getOffsetAt({ lineNumber: prevLine, column: model.getLineMaxColumn(prevLine) });
+        const p0 = model.getPositionAt(sOff);
+        const p1 = model.getPositionAt(model.getValueLength());
+        this.editor.executeEdits('webneo', [{ range: new this.monaco.Range(p0.lineNumber, p0.column, p1.lineNumber, p1.column), text: '', forceMoveMarkers: true }]);
+        const last = model.getLineCount();
+        this.editor.setPosition({ lineNumber: last, column: model.getLineMaxColumn(last) });
+      }
+      this.editor.revealPositionInCenterIfOutsideViewport(this.editor.getPosition());
+      this.editor.focus();
+      return true;
+    } catch { return false; }
+  }
+
+  /** Clear the content of selected/current line(s), keeping the empty lines. */
+  clearSelectedLines() {
+    const info = this._selectedLineRange();
+    if (!info || !this.editor) return false;
+    const { model, startLine, endLine } = info;
+    try {
+      const edits = [];
+      for (let line = startLine; line <= endLine; line++) {
+        const maxCol = model.getLineMaxColumn(line);
+        if (maxCol > 1) edits.push({ range: new this.monaco.Range(line, 1, line, maxCol), text: '' });
+      }
+      if (edits.length) this.editor.executeEdits('webneo', edits);
+      this.editor.setPosition({ lineNumber: startLine, column: 1 });
+      this.editor.revealLineInCenterIfOutsideViewport(startLine);
+      this.editor.focus();
+      return true;
+    } catch { return false; }
+  }
+
+  /** Insert clipboard text as new line(s) directly below the current line. */
+  insertLineBelow(text) {
+    const model = this.editor?.getModel();
+    const pos = this.editor?.getPosition();
+    if (!model || !pos) return false;
+    const clean = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+    if (!clean) return false;
+    try {
+      const line = pos.lineNumber;
+      const maxCol = model.getLineMaxColumn(line);
+      this.editor.executeEdits('webneo', [{
+        range: new this.monaco.Range(line, maxCol, line, maxCol),
+        text: `\n${clean}`,
+        forceMoveMarkers: true,
+      }]);
+      const newLine = Math.min(model.getLineCount(), line + 1);
+      this.editor.setPosition({ lineNumber: newLine, column: 1 });
+      this.editor.revealLineInCenterIfOutsideViewport(newLine);
+      this.editor.focus();
+      return true;
+    } catch { return false; }
   }
 
   insertAt(text, index) {

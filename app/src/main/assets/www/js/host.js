@@ -8,6 +8,7 @@
 //     perm.* runtime permissions                         lifecycle.*  host state + keep-alive
 //     store.* projects / kv / plugins                    settings.*  app settings JSON file
 //     crypto.* Android Keystore secret vault              file/app/intent  downloads, installer, links
+//     Every bridge call carries the top-page launch token; sandboxed iframes cannot read it.
 //
 //   Plain browser → Host.native === false. Storage falls back to IndexedDB/localStorage,
 //   downloads fall back to <a download>; native-only calls reject with ENOTNATIVE.
@@ -31,6 +32,14 @@ if (Raw && typeof window !== 'undefined') {
 
 const pending = new Map();
 let seq = 0;
+
+/** Launch token stays in the top-level page only; sandboxed iframes cannot read it. */
+function bridgeToken() {
+  try {
+    if (typeof window.__webneoBridgeToken === 'function') return String(window.__webneoBridgeToken() || '');
+    return String(window.__neoNativeTok || '');
+  } catch { return ''; }
+}
 
 // Reply channel used by the native side for invoke(method, params, callbackId).
 if (typeof window !== 'undefined') {
@@ -100,7 +109,7 @@ export const Host = {
       const id = 'h' + (++seq);
       pending.set(id, { resolve, reject });
       try {
-        Raw.invoke(method, JSON.stringify(params || {}), id);
+        Raw.invoke(bridgeToken(), method, JSON.stringify(params || {}), id);
       } catch (e) {
         pending.delete(id);
         reject(e);
@@ -111,7 +120,7 @@ export const Host = {
   /** Synchronous call for the small whitelisted set (settings.load/save, system.info, capabilities, lifecycle.state, store.get). */
   callSync(method, params = {}) {
     if (!HANDLE) throw notNative(method);
-    const raw = Raw.callSync(method, JSON.stringify(params || {}));
+    const raw = Raw.callSync(bridgeToken(), method, JSON.stringify(params || {}));
     const env = raw ? JSON.parse(raw) : {};
     if (!env.ok) {
       const err = new Error((env.error && env.error.message) || 'host error');
@@ -147,6 +156,12 @@ export const Host = {
     capabilities: () => Host.invoke('capabilities'),
     setTheme: (dark) => (HANDLE ? Host.invoke('system.setTheme', { theme: dark ? 'dark' : 'light' }) : Promise.resolve(null)),
     toast: (message) => (HANDLE ? Host.invoke('ui.toast', { message: String(message || '') }) : Promise.resolve(null)),
+  },
+
+  /** Native Android clipboard (reading navigator.clipboard is restricted inside WebView). */
+  clipboard: {
+    read: () => Host.invoke('clipboard.read'),
+    write: (text) => Host.invoke('clipboard.write', { text: String(text ?? '') }),
   },
 
   settings: {
@@ -219,8 +234,15 @@ export const Host = {
   crypto: {
     available: () => Host.invoke('crypto.available'),
     seal: (plain) => Host.invoke('crypto.seal', { plain: String(plain ?? '') }),
+    /** Synchronous seal (native bridge supports crypto.seal in callSync) so settings.json is written with ciphertext in the same JS turn. */
+    sealSync: (plain) => Host.trySync('crypto.seal', { plain: String(plain ?? '') }, null),
     open: (iv, ct) => Host.invoke('crypto.open', { iv, ct }),
     fingerprint: (plain) => Host.trySync('crypto.fingerprint', { plain: String(plain ?? '') }, ''),
+  },
+
+  net: {
+    /** Native HTTP request (no browser CORS); returns { status, ok, headers, contentType, body, ... }. */
+    request: (opts = {}) => Host.invoke('net.request', opts),
   },
 
   file: {

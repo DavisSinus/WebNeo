@@ -6,11 +6,15 @@ import android.content.ContentUris;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.StrictMode;
 import android.provider.MediaStore;
 import android.util.Base64;
@@ -26,9 +30,11 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -37,6 +43,8 @@ import java.io.OutputStream;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+
+import org.json.JSONObject;
 
 /**
  * Generic WebApp shell used by WebNeo's "package as APK" feature.
@@ -49,6 +57,14 @@ public class ShellActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 4321;
 
     private WebView webView;
+    private ImageView splashView;
+    private String onlineHost = "";
+    private String packagingMode = "COMPILE";
+    private String resourceMode = "BUNDLED_ASSETS";
+    private String startupMode = "BALANCED";
+    private String splashAsset = "";
+    private String localEntryUrl = "https://webneo.local/index.html";
+    private boolean fallbackTried = false;
     private ValueCallback<Uri[]> filePathCallback;
     /** Name of the last file handed over by the packaged app (used by installApk). */
     private String lastSavedName = null;
@@ -88,6 +104,7 @@ public class ShellActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        readWebneoConfig();
         getWindow().setStatusBarColor(Color.parseColor("#FFFFFF"));
         getWindow().setNavigationBarColor(Color.parseColor("#FFFFFF"));
         View decor = getWindow().getDecorView();
@@ -105,6 +122,7 @@ public class ShellActivity extends Activity {
         webView.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(webView);
         setContentView(root);
+        showSplash(root);
 
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
@@ -118,11 +136,17 @@ public class ShellActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setTextZoom(100);
-        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        s.setCacheMode("SPEED".equalsIgnoreCase(startupMode) ? WebSettings.LOAD_CACHE_ELSE_NETWORK : WebSettings.LOAD_DEFAULT);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
         if (Build.VERSION.SDK_INT >= 21) s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         if (Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(false);
+        if ("SPEED".equalsIgnoreCase(startupMode)) {
+            webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        } else if ("SIZE".equalsIgnoreCase(startupMode)) {
+            // SIZE mode packages fewer non-runtime files; keep WebView at the lightest default path here.
+            s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        }
         s.setUserAgentString(s.getUserAgentString() + " WebNeoApp/1.0");
         webView.addJavascriptInterface(new Bridge(), "WebNeoAndroid");
 
@@ -142,11 +166,35 @@ public class ShellActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if (uri != null && ORIGIN_HOST.equalsIgnoreCase(uri.getHost())) return false;
+                if (uri != null) {
+                    String host = uri.getHost();
+                    if (host != null && ORIGIN_HOST.equalsIgnoreCase(host)) return false;
+                    if (host != null && !onlineHost.isEmpty()) {
+                        String h = host.toLowerCase(Locale.US);
+                        if (h.equals(onlineHost) || h.endsWith("." + onlineHost)) return false;
+                    }
+                }
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, uri));
                 } catch (Exception ignored) { /* no browser available */ }
                 return true;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                hideSplash();
+            }
+
+            @Override
+            public void onPageCommitVisible(WebView view, String url) {
+                hideSplash();
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
+                if (request != null && request.isForMainFrame()) {
+                    handleMainFrameError(view);
+                }
             }
         });
 
@@ -170,16 +218,109 @@ public class ShellActivity extends Activity {
             }
 
             @Override
+            public void onProgressChanged(WebView view, int newProgress) {
+                if (newProgress >= 85) hideSplash();
+            }
+
+            @Override
             public boolean onConsoleMessage(ConsoleMessage msg) {
                 return true;
             }
         });
 
-        startUrl = "https://webneo.local/" + readEntryPath();
+        localEntryUrl = "https://webneo.local/" + readEntryPath();
+        if (onlineHost.isEmpty()) startUrl = localEntryUrl;
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState);
         } else {
             webView.loadUrl(startUrl);
+        }
+    }
+
+    /** Read build-time config injected from WebappManifest.json. */
+    private void readWebneoConfig() {
+        InputStream in = null;
+        try {
+            in = getAssets().open(ASSET_ROOT + "/.webneo-config.json");
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            JSONObject cfg = new JSONObject(new String(bos.toByteArray(), "UTF-8"));
+            packagingMode = cfg.optString("packagingMode", "COMPILE");
+            resourceMode = cfg.optString("resourceMode", "BUNDLED_ASSETS");
+            startupMode = cfg.optString("startupPerformanceMode", "BALANCED");
+            splashAsset = cfg.optString("splashAsset", "");
+            String website = cfg.optString("websiteUrl", "").trim();
+            if ("ONLINE".equalsIgnoreCase(packagingMode) && !website.isEmpty()) {
+                Uri u = Uri.parse(website);
+                String scheme = u.getScheme();
+                String host = u.getHost();
+                if (("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) && host != null && !host.isEmpty()) {
+                    startUrl = website;
+                    onlineHost = host.toLowerCase(Locale.US);
+                }
+            }
+        } catch (Exception ignored) {
+            /* no config -> legacy local-only behavior */
+        } finally {
+            if (in != null) try { in.close(); } catch (IOException ignored) { }
+        }
+    }
+
+    private void showSplash(ViewGroup root) {
+        if (splashAsset == null || splashAsset.isEmpty()) return;
+        InputStream in = null;
+        try {
+            in = getAssets().open(ASSET_ROOT + "/" + splashAsset);
+            Bitmap bmp = BitmapFactory.decodeStream(in);
+            if (bmp == null) return;
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(bmp);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            iv.setBackgroundColor(Color.WHITE);
+            root.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            splashView = iv;
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override public void run() { hideSplash(); }
+            }, 8000);
+        } catch (Exception ignored) {
+            splashView = null;
+        } finally {
+            if (in != null) try { in.close(); } catch (IOException ignored) { }
+        }
+    }
+
+    private void hideSplash() {
+        final ImageView v = splashView;
+        if (v == null) return;
+        splashView = null;
+        v.animate().alpha(0f).setDuration(180).withEndAction(new Runnable() {
+            @Override public void run() {
+                if (v.getParent() instanceof ViewGroup) ((ViewGroup) v.getParent()).removeView(v);
+            }
+        }).start();
+    }
+
+    private boolean assetExists(String path) {
+        InputStream in = null;
+        try {
+            in = getAssets().open(ASSET_ROOT + "/" + path);
+            return true;
+        } catch (IOException e) {
+            return false;
+        } finally {
+            if (in != null) try { in.close(); } catch (IOException ignored) { }
+        }
+    }
+
+    private void handleMainFrameError(WebView view) {
+        hideSplash();
+        if (!onlineHost.isEmpty() && !fallbackTried && "BUNDLED_ASSETS".equalsIgnoreCase(resourceMode)) {
+            fallbackTried = true;
+            String entry = readEntryPath();
+            if (!localEntryUrl.endsWith("/" + entry)) localEntryUrl = "https://webneo.local/" + entry;
+            if (assetExists(entry)) view.loadUrl(localEntryUrl);
         }
     }
 

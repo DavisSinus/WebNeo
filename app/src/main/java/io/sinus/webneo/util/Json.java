@@ -121,7 +121,10 @@ public final class Json {
             out.write(text.getBytes(StandardCharsets.UTF_8));
             out.flush();
         } finally { try { out.close(); } catch (IOException ignored) { } }
-        if (f.exists() && !f.delete()) { /* fall through: rename may still work on some volumes */ }
+        // POSIX rename(2) atomically replaces an existing target, so try the direct rename first.
+        // Deleting the target first opened a window where a kill/update could leave no settings file.
+        if (tmp.renameTo(f)) return;
+        if (f.exists() && f.delete() && tmp.renameTo(f)) return;
         if (!tmp.renameTo(f)) {
             // fallback: direct copy
             FileInputStream in = new FileInputStream(tmp);

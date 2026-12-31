@@ -12,7 +12,10 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -25,6 +28,15 @@ public final class ProcessManager {
     public static final int MAX_OUTPUT = 512 * 1024;   // per stream for one-shot exec
     private static final int RING_LIMIT = 64 * 1024;    // retained output per spawned process
     private static final int MAX_SPAWNED = 16;
+    private static final int MAX_CMD_CHARS = 8192;
+    private static final int MAX_ENV_VALUE = 4096;
+    private static final int MAX_ENV_COUNT = 64;
+    private static final String SHELL = "/system/bin/sh";
+    private static final Set<String> BLOCKED_ENV = new HashSet<String>(Arrays.asList(
+            "PATH", "HOME", "TMPDIR", "SHELL", "ENV", "BASH_ENV", "IFS", "PS1", "PS2", "PS3", "PS4",
+            "PROMPT_COMMAND", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_DEBUG", "LD_DEBUG_OUTPUT",
+            "LD_ORIGIN_PATH", "LD_DYNAMIC_WEAK", "LD_USE_LOAD_BIAS"
+    ));
 
     public interface Listener {
         void onProcOutput(String id, String stream, String data);
@@ -56,23 +68,41 @@ public final class ProcessManager {
 
     private File cwd(JSONObject p) {
         String c = Json.str(p, "cwd", "");
-        String clean = PathGuardCwd.clean(c);
-        if (clean == null) throw Json.error("EARG", "cwd 不合法");
-        File f = clean.isEmpty() ? defaultCwd : new File(defaultCwd, clean);
-        return f.isDirectory() ? f : defaultCwd;
+        try {
+            // Canonical resolution: rejects .., absolute paths and symlink escapes.
+            File f = io.sinus.webneo.fs.PathGuard.resolve(defaultCwd, c);
+            return f.isDirectory() ? f : defaultCwd;
+        } catch (Json.HostError e) {
+            throw Json.error("EARG", "cwd 不合法");
+        }
     }
 
     private String[] commandOf(JSONObject p) {
-        JSONArray args = p == null ? null : p.optJSONArray("args");
-        if (args != null && args.length() > 0) {
-            String[] arr = new String[args.length()];
-            for (int i = 0; i < args.length(); i++) arr[i] = String.valueOf(args.opt(i));
-            return arr;
-        }
         String cmd = Json.str(p, "cmd", "").trim();
         if (cmd.isEmpty()) throw Json.error("EARG", "需要 cmd");
-        if (cmd.length() > 8192) throw Json.error("EARG", "命令过长");
-        return new String[]{"/system/bin/sh", "-c", cmd};
+        if (cmd.length() > MAX_CMD_CHARS) throw Json.error("EARG", "命令过长");
+        if (cmd.indexOf('\0') >= 0) throw Json.error("EARG", "命令含非法字符");
+        // Always run through the platform shell; never accept a caller-supplied argv/executable.
+        return new String[]{SHELL, "-c", cmd};
+    }
+
+    private static boolean isBlockedEnv(String k) {
+        if (k == null) return true;
+        String up = k.toUpperCase(java.util.Locale.ROOT);
+        if (BLOCKED_ENV.contains(up)) return true;
+        return up.startsWith("LD_") || up.startsWith("DYLD_") || up.startsWith("BASH_FUNC_");
+    }
+
+    private static boolean validEnvName(String k) {
+        if (k == null || k.isEmpty() || k.length() > 128) return false;
+        char c0 = k.charAt(0);
+        if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_')) return false;
+        for (int i = 1; i < k.length(); i++) {
+            char c = k.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+            if (!ok) return false;
+        }
+        return true;
     }
 
     private ProcessBuilder builder(JSONObject p, String[] command) {
@@ -80,16 +110,23 @@ public final class ProcessManager {
         pb.directory(cwd(p));
         Map<String, String> env = pb.environment();
         env.put("HOME", defaultCwd.getAbsolutePath());
-        env.put("TMPDIR", System.getProperty("java.io.tmpdir", "/data/local/tmp"));
+        env.put("TMPDIR", defaultCwd.getAbsolutePath());
         String path = env.get("PATH");
-        env.put("PATH", (path == null || path.isEmpty() ? "/system/bin:/system/xbin" : path) + ":" + defaultCwd.getAbsolutePath());
+        // Keep the workspace out of PATH so project files cannot shadow system commands.
+        env.put("PATH", (path == null || path.isEmpty()) ? "/system/bin:/system/xbin" : path);
         JSONObject extra = p == null ? null : p.optJSONObject("env");
         if (extra != null) {
             java.util.Iterator<String> it = extra.keys();
-            while (it.hasNext()) {
+            int count = 0;
+            while (it.hasNext() && count < MAX_ENV_COUNT) {
                 String k = it.next();
+                count++;
+                // Block interpreter/loader hijack variables (LD_PRELOAD, PATH, BASH_ENV, …);
+                // only allow plain custom variables with safe names and bounded values.
+                if (!validEnvName(k) || isBlockedEnv(k)) continue;
                 String v = Json.str(extra, k, "");
-                if (k.indexOf('=') < 0 && k.indexOf('\0') < 0) env.put(k, v);
+                if (v == null || v.length() > MAX_ENV_VALUE || v.indexOf('\0') >= 0) continue;
+                env.put(k, v);
             }
         }
         return pb;
@@ -129,12 +166,15 @@ public final class ProcessManager {
     }
 
     /** Long-running background process with streaming output events. */
-    public JSONObject spawn(JSONObject p) {
-        if (running.size() >= MAX_SPAWNED) throw Json.error("ELIMIT", "后台进程数量已达上限（" + MAX_SPAWNED + "）");
+    public synchronized JSONObject spawn(JSONObject p) {
+        pruneFinished();
+        int active = 0;
+        for (Rec r : running.values()) if (r.alive) active++;
+        if (active >= MAX_SPAWNED) throw Json.error("ELIMIT", "后台进程数量已达上限（" + MAX_SPAWNED + "）");
         String[] command = commandOf(p);
         final Rec rec = new Rec();
         rec.id = "proc_" + seq.getAndIncrement();
-        rec.cmd = command.length >= 3 && "/system/bin/sh".equals(command[0]) && "-c".equals(command[1]) ? command[2] : joinCmd(command);
+        rec.cmd = command.length >= 3 && SHELL.equals(command[0]) && "-c".equals(command[1]) ? command[2] : joinCmd(command);
         rec.startedAt = System.currentTimeMillis();
         try { rec.proc = builder(p, command).start(); }
         catch (IOException e) { throw Json.error("EEXEC", "无法启动进程：" + e.getMessage()); }
@@ -234,6 +274,18 @@ public final class ProcessManager {
         running.clear();
     }
 
+    /** Keep completed records bounded so repeated runs cannot exhaust memory or the spawn quota. */
+    private void pruneFinished() {
+        if (running.size() < MAX_SPAWNED * 4) return;
+        int dead = 0;
+        for (Rec r : running.values()) if (!r.alive) dead++;
+        int toDrop = Math.max(dead, running.size() - MAX_SPAWNED * 2);
+        for (Rec r : running.values()) {
+            if (toDrop <= 0) break;
+            if (!r.alive && running.remove(r.id, r)) toDrop--;
+        }
+    }
+
     // ------------------------------------------------------------------
 
     private static final class Drain extends Thread {
@@ -321,17 +373,4 @@ public final class ProcessManager {
         return sb.toString();
     }
 
-    /** cwd for exec/spawn: relative to the workspace root, no traversal. */
-    private static final class PathGuardCwd {
-        static String clean(String raw) {
-            if (raw == null) return "";
-            String p = raw.replace('\\', '/').trim();
-            if (p.isEmpty()) return "";
-            if (p.startsWith("/") || p.length() > 256) {
-                // absolute paths are only accepted when they point inside our own workspace
-                return null;
-            }
-            return io.sinus.webneo.fs.PathGuard.cleanRelative(p);
-        }
-    }
 }

@@ -1,4 +1,4 @@
-// WebNeo · 浏览器内 LSP 层（HTML / CSS / JS·TS / JSON / PHP）
+// WebNeo · 内置 LSP 层（HTML / CSS / JS·TS / JSON / PHP）
 //
 // 直接复用 vendor/monaco 里自带的 VS Code 语言服务，一个字节都不联网：
 //   vs/language/html/htmlMode        → vscode-html-languageservice（补全标签/属性、悬停、格式化、内嵌 CSS·JS 诊断）

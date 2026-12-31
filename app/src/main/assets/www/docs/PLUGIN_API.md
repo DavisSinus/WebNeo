@@ -211,7 +211,7 @@ ctx.plugin              // { id, name, version, author, description, icon, sandb
 | `ai` | `ai.registerTool / registerQuickAction / ask` |
 | `lsp:read` | `lsp.interface.problems / getLanguageAt` 等只读接口 |
 | `lsp:write` | `lsp.interface.registerProvider`（注册补全 / 悬停 / 诊断提供者） |
-| `network`（高风险） | 允许沙箱 iframe 里的 `fetch / XHR / WebSocket` 访问 `https: / http: / wss: / ws:`；不声明时沙箱 CSP 为 `connect-src 'none'`，**任何网络请求都会被浏览器直接拦截**（读取远程数据只能通过主程序提供的 `ai.ask` 等受控接口）。未写 `permissions` 的老插件兼容模式也不包含 `network`。 |
+| `network`（高风险） | 允许沙箱 iframe 里的 `fetch / XHR / WebSocket` 访问 `https: / http: / wss: / ws:`；不声明时沙箱 CSP 为 `connect-src 'none'`，**任何网络请求都会被 WebNeo 直接拦截**（读取远程数据只能通过主程序提供的 `ai.ask` 等受控接口）。未写 `permissions` 的老插件兼容模式也不包含 `network`。 |
 
 - 安装 / 更新时的确认面板会逐条列出上表里的权限；`network` 会以红色高风险样式单独标出。
 - 每次 RPC 调用主程序都会再次校验权限：越权调用会被拒绝并返回 `null / undefined`（同时首次弹出一条「插件 xxx 没有 yyy 权限」提示），不会抛异常打断插件。
@@ -226,7 +226,7 @@ ctx.plugin              // { id, name, version, author, description, icon, sandb
 
 ## 4. 调试建议
 
-- 打开浏览器开发者工具（桌面端）查看 `[WebNeo] plugin "xxx" failed to activate:` 之类的错误；插件激活失败会让开关保持报错状态，修复后重新安装即可。
+- 打开桌面端开发者工具查看 `[WebNeo] plugin "xxx" failed to activate:` 之类的错误；插件激活失败会让开关保持报错状态，修复后重新安装即可。
 - 插件面板里的 HTML 会先经过白名单消毒再渲染：`<script>`、`<iframe>`、`<form>`、内联事件和 `javascript:` 都会被剥离；拼接动态文本时仍请自行转义 `<`、`>`、`&`（尤其不要把 `<title>`、`<h1>` 等标签原文拼进模板，会被 HTML 解析器吞掉后续内容）。
 - 插件在沙箱里跑，主页面开发者工具里看不到它的 `console.log`；调试时可以在插件里把日志写到面板上，或用 `ctx.log`（会转发到主控制台 `[plugin:<id>]`）。
 - 需要样式时可复用 WebNeo 已有的类：`.docs-p`、`.chk-list / .chk-row / .chk-ic.ok / .chk-ic.bad / .chk-title / .chk-tip`、`.pal-grid / .pal-item`、`.vp-hint`、`.hint-box`、`.btn btn-tonal btn-sm` 等，或直接写行内样式。

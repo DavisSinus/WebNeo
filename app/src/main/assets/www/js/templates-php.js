@@ -371,7 +371,7 @@ const phpPdoPhp = `<?php
 // WebNeo · PDO 预处理语句实现简易用户管理
 //
 // 后端说明：WebNeo 内置的 PHP 8.4 运行时只带 PDO 的 pgsql 驱动，它连接的是内置的
-// PGlite（运行在浏览器里的 PostgreSQL）。DSN 写法：
+// PGlite（运行在 WebNeo 里的 PostgreSQL）。DSN 写法：
 //   pgsql:idb://库名   → 数据保存在 IndexedDB，关闭应用后再打开仍在
 //   pgsql:memory://    → 只保存在内存，刷新后清空
 // 所以下面的 SQL 是 PostgreSQL 语法（SERIAL / ILIKE / ON CONFLICT 等）。
@@ -463,7 +463,7 @@ $countStmt = null;
     <header class="head">
       <p class="tag">PDO · 预处理语句</p>
       <h1>简易用户管理</h1>
-      <p class="sub">所有 SQL 都通过 <code>PDO::prepare()</code> 执行，数据保存在浏览器本地数据库（IndexedDB）。</p>
+      <p class="sub">所有 SQL 都通过 <code>PDO::prepare()</code> 执行，数据保存在 WebNeo 本地数据库（IndexedDB）。</p>
     </header>
 
     <?php if ($flash !== ''): ?><div class="flash ok"><?= e($flash) ?></div><?php endif; ?>

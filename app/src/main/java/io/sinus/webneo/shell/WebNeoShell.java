@@ -1,7 +1,10 @@
 package io.sinus.webneo.shell;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
+import android.content.Context;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -33,14 +36,24 @@ import io.sinus.webneo.util.Json;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -48,7 +61,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * runtime, terminal, port forwarding, permissions, lifecycle, secret vault) and exposes them to
  * the WebView IDE through one uniform JSON bridge:
  *
- *   JS → native:  WebNeoHost.init(token) / invoke(method, params, callbackId) / callSync(method, params)
+ *   JS → native:  WebNeoHost.init(token) / invoke(token, method, params, callbackId) / callSync(token, method, params)
  *   native → JS:  window.__webneoBridgeReply(callbackId, ok, json)   (invoke replies)
  *                 window.__webneoHostEmit(jsonString)                 (events: term.data, proc.exit, lifecycle, perm.result ...)
  */
@@ -56,13 +69,14 @@ public final class WebNeoShell {
     public interface JsBridge { void evalJs(String js); }
 
     private static final String[] SYNC_METHODS = new String[]{
-            "settings.load", "settings.save", "system.info", "capabilities", "lifecycle.state", "store.get"
+            "settings.load", "settings.save", "system.info", "capabilities", "lifecycle.state", "store.get", "crypto.fingerprint", "crypto.seal"
     };
 
     private final Activity activity;
     private final File filesDir;
     private final File workspaceDir;
     private final File settingsFile;
+    private final File settingsBackupFile;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicInteger threads = new AtomicInteger(1);
     private final ExecutorService pool = Executors.newFixedThreadPool(4, new ThreadFactory() {
@@ -97,6 +111,7 @@ public final class WebNeoShell {
         if (!workspaceDir.exists()) //noinspection ResultOfMethodCallIgnored
             workspaceDir.mkdirs();
         this.settingsFile = new File(filesDir, "settings.json");
+        this.settingsBackupFile = new File(filesDir, "settings.json.bak");
         this.fs = new WorkspaceFs(workspaceDir);
         // Project data lives in <storage root>/WebNeo/Projects/<project folder> — shared storage
         // (/sdcard/WebNeo) when accessible, app-specific fallback otherwise. See StorageRoots.
@@ -219,9 +234,11 @@ public final class WebNeoShell {
 
     // ------------------------------------------------------------------ bridge entry points
 
-    public void invokeAsync(final String method, final String paramsJson, final String callbackId) {
-        if (!authorized) {
-            replyError(callbackId, "EAUTH", "尚未完成宿主握手");
+    public void invokeAsync(final String token, final String method, final String paramsJson, final String callbackId) {
+        // Per-call token check: an injected @JavascriptInterface is visible inside sandboxed
+        // preview / plugin iframes too, and they must not inherit the top page's authorization.
+        if (!tokenMatches(token)) {
+            replyError(callbackId, "EAUTH", "尚未完成宿主握手或令牌无效");
             return;
         }
         if (method == null || method.length() > 128) {
@@ -243,8 +260,8 @@ public final class WebNeoShell {
         });
     }
 
-    public String callSync(String method, String paramsJson) {
-        if (!authorized) return Json.errEnvelope("EAUTH", "尚未完成宿主握手").toString();
+    public String callSync(String token, String method, String paramsJson) {
+        if (!tokenMatches(token)) return Json.errEnvelope("EAUTH", "尚未完成宿主握手或令牌无效").toString();
         if (method == null || !isSyncMethod(method)) {
             return Json.errEnvelope("ENOTSYNC", "该方法不支持同步调用：" + method).toString();
         }
@@ -308,6 +325,13 @@ public final class WebNeoShell {
 
     // ------------------------------------------------------------------ dispatch
 
+    private static boolean isValidSettingsJson(String raw) {
+        if (raw == null) return false;
+        String t = raw.trim();
+        if (!t.startsWith("{") || !t.endsWith("}")) return false;
+        try { new JSONObject(t); return true; } catch (Throwable e) { return false; }
+    }
+
     private Object dispatch(String method, JSONObject p) throws Exception {
         if ("system.info".equals(method)) return info();
         if ("capabilities".equals(method)) return capabilities();
@@ -324,18 +348,63 @@ public final class WebNeoShell {
             toast(Json.str(p, "message", ""));
             return new JSONObject().put("shown", true);
         }
+        if ("clipboard.read".equals(method)) {
+            final String[] holder = new String[]{""};
+            final CountDownLatch latch = new CountDownLatch(1);
+            activity.runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (cm != null && cm.hasPrimaryClip()) {
+                            ClipData clip = cm.getPrimaryClip();
+                            if (clip != null && clip.getItemCount() > 0) {
+                                CharSequence cs = clip.getItemAt(0).coerceToText(activity);
+                                holder[0] = cs == null ? "" : cs.toString();
+                            }
+                        }
+                    } catch (Throwable ignored) { }
+                    latch.countDown();
+                }
+            });
+            try { latch.await(1500, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) { }
+            return new JSONObject().put("text", holder[0] == null ? "" : holder[0]);
+        }
+        if ("clipboard.write".equals(method)) {
+            final String text = Json.str(p, "text", "");
+            final boolean[] ok = new boolean[]{false};
+            final CountDownLatch latch = new CountDownLatch(1);
+            activity.runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (cm != null) {
+                            cm.setPrimaryClip(ClipData.newPlainText("WebNeo", text));
+                            ok[0] = true;
+                        }
+                    } catch (Throwable ignored) { }
+                    latch.countDown();
+                }
+            });
+            try { latch.await(1500, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) { }
+            if (!ok[0]) throw Json.error("ECLIPBOARD", "写入系统剪贴板失败");
+            return new JSONObject().put("ok", true);
+        }
 
         // ---------------- settings (plain JSON file) ----------------
         if ("settings.load".equals(method)) {
-            if (!settingsFile.isFile()) return JSONObject.NULL;
-            String raw = Json.readText(settingsFile, 2 * 1024 * 1024);
-            return raw;
+            String raw = settingsFile.isFile() ? Json.readText(settingsFile, 2 * 1024 * 1024) : "";
+            if (isValidSettingsJson(raw)) return raw;
+            // Main file missing/truncated (e.g. process killed mid-write in an older build): fall back to .bak
+            String bak = settingsBackupFile.isFile() ? Json.readText(settingsBackupFile, 2 * 1024 * 1024) : "";
+            if (isValidSettingsJson(bak)) return bak;
+            return JSONObject.NULL;
         }
         if ("settings.save".equals(method)) {
             String json = Json.str(p, "json", "");
             if (json.isEmpty()) throw Json.error("EARG", "缺少 json");
             if (json.length() > 2 * 1024 * 1024) throw Json.error("ETOOBIG", "设置数据过大");
             Json.writeText(settingsFile, json);
+            try { Json.writeText(settingsBackupFile, json); } catch (Throwable ignored) { }
             return new JSONObject().put("saved", true).put("bytes", json.getBytes(StandardCharsets.UTF_8).length);
         }
 
@@ -474,6 +543,9 @@ public final class WebNeoShell {
             throw Json.error("ENOTSUP", "未知的加密方法：" + method);
         }
 
+        // ---------------- network (Neo Assistant visit_url / http_* tools) ----------------
+        if ("net.request".equals(method)) return httpRequest(p);
+
         // ---------------- app / file / intent ----------------
         if ("file.saveDownload".equals(method)) return saveDownload(p);
         if ("app.installApk".equals(method)) { launchInstaller(Json.str(p, "name", "")); return new JSONObject().put("started", true); }
@@ -493,12 +565,144 @@ public final class WebNeoShell {
         throw Json.error("ENOTSUP", "未实现的宿主方法：" + method);
     }
 
+    // ------------------------------------------------------------------ network
+
+    private static boolean isBinaryContentType(String ct) {
+        String c = ct == null ? "" : ct.toLowerCase(Locale.ROOT);
+        return c.startsWith("image/") || c.startsWith("audio/") || c.startsWith("video/") || c.startsWith("font/")
+                || c.contains("application/octet-stream") || c.contains("application/pdf") || c.contains("application/zip")
+                || c.contains("application/gzip") || c.contains("application/x-rar")
+                || c.contains("application/java-archive") || c.contains("application/wasm");
+    }
+
+    /** Native HTTP request used by Neo Assistant network tools (no browser CORS restrictions). */
+    private Object httpRequest(JSONObject p) throws Exception {
+        String rawUrl = Json.str(p, "url", "").trim();
+        if (rawUrl.isEmpty()) throw Json.error("EARG", "缺少 url");
+        URL url;
+        try { url = new URL(rawUrl); }
+        catch (Exception e) { throw Json.error("EARG", "URL 不合法"); }
+        String proto = url.getProtocol() == null ? "" : url.getProtocol().toLowerCase(Locale.ROOT);
+        if (!"http".equals(proto) && !"https".equals(proto)) throw Json.error("EARG", "只支持 http/https URL");
+        String method = Json.str(p, "method", "GET").toUpperCase(Locale.ROOT);
+        if (!"GET".equals(method) && !"POST".equals(method) && !"PUT".equals(method) && !"DELETE".equals(method)) {
+            throw Json.error("EARG", "不支持的方法：" + method);
+        }
+        int timeoutMs = Math.max(3000, Math.min(60000, p.optInt("timeoutMs", 30000)));
+        int maxBytes = Math.max(1024, Math.min(1024 * 1024, p.optInt("maxBytes", 512 * 1024)));
+        String body = Json.str(p, "body", "");
+        long t0 = System.currentTimeMillis();
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestMethod(method);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "WebNeo/4.0 NeoAssistant");
+            conn.setRequestProperty("Accept", "*/*");
+            JSONObject inHeaders = p.optJSONObject("headers");
+            boolean hasContentType = false;
+            if (inHeaders != null) {
+                Iterator<String> it = inHeaders.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    if (k == null) continue;
+                    String key = k.trim();
+                    if (key.isEmpty() || "host".equalsIgnoreCase(key) || "content-length".equalsIgnoreCase(key) || "connection".equalsIgnoreCase(key)) continue;
+                    String v = inHeaders.optString(k, "");
+                    if (v == null) continue;
+                    conn.setRequestProperty(key, v);
+                    if ("content-type".equalsIgnoreCase(key)) hasContentType = true;
+                }
+            }
+            if (!"GET".equals(method) && body != null && !body.isEmpty()) {
+                if (!hasContentType) {
+                    String trimmed = body.trim();
+                    conn.setRequestProperty("Content-Type",
+                            (trimmed.startsWith("{") || trimmed.startsWith("[")) ? "application/json; charset=utf-8" : "text/plain; charset=utf-8");
+                }
+                byte[] outBytes = body.getBytes(StandardCharsets.UTF_8);
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(outBytes.length);
+                OutputStream os = conn.getOutputStream();
+                try { os.write(outBytes); os.flush(); } finally { os.close(); }
+            } else if ("POST".equals(method) || "PUT".equals(method)) {
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(0);
+            }
+            int status = conn.getResponseCode();
+            String finalUrl = conn.getURL() == null ? rawUrl : conn.getURL().toString();
+            String contentType = conn.getContentType() == null ? "" : conn.getContentType();
+            JSONObject outHeaders = new JSONObject();
+            Map<String, List<String>> headerFields = conn.getHeaderFields();
+            if (headerFields != null) {
+                for (Map.Entry<String, List<String>> e : headerFields.entrySet()) {
+                    if (e.getKey() == null) continue;
+                    List<String> vals = e.getValue();
+                    if (vals == null || vals.isEmpty()) continue;
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = 0; i < vals.size(); i++) {
+                        if (i > 0) sb.append(", ");
+                        sb.append(vals.get(i));
+                    }
+                    outHeaders.put(e.getKey(), sb.toString());
+                }
+            }
+            boolean binary = isBinaryContentType(contentType);
+            boolean truncated = false;
+            long bytesRead = 0;
+            String respBody = "";
+            if (binary) {
+                String cl = conn.getHeaderField("Content-Length");
+                try { bytesRead = cl == null ? 0 : Long.parseLong(cl.trim()); } catch (Exception ignored) { }
+            } else {
+                InputStream is = null;
+                try { is = status >= 400 ? conn.getErrorStream() : conn.getInputStream(); }
+                catch (Exception e) { is = conn.getErrorStream(); }
+                if (is != null) {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        bytesRead += n;
+                        int space = maxBytes - baos.size();
+                        if (space > 0) baos.write(buf, 0, Math.min(n, space));
+                        if (baos.size() >= maxBytes) { truncated = true; break; }
+                    }
+                    try { is.close(); } catch (Exception ignored) { }
+                    respBody = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                }
+            }
+            JSONObject out = new JSONObject();
+            out.put("url", finalUrl);
+            out.put("status", status);
+            out.put("ok", status >= 200 && status < 400);
+            out.put("headers", outHeaders);
+            out.put("contentType", contentType);
+            out.put("body", respBody);
+            out.put("truncated", truncated);
+            out.put("binary", binary);
+            out.put("bytes", bytesRead);
+            out.put("elapsedMs", System.currentTimeMillis() - t0);
+            return out;
+        } catch (Json.HostError he) {
+            throw he;
+        } catch (Exception e) {
+            String msg = e.getMessage();
+            if (msg == null || msg.isEmpty()) msg = e.getClass().getSimpleName();
+            throw Json.error("ENET", "网络请求失败：" + msg);
+        } finally {
+            if (conn != null) { try { conn.disconnect(); } catch (Throwable ignored) { } }
+        }
+    }
+
     // ------------------------------------------------------------------ info
 
     private JSONObject info() {
         JSONObject o = new JSONObject();
         try {
-            String versionName = "Beta 3.1";
+            String versionName = "Beta 4";
             int versionCode = 0;
             try {
                 android.content.pm.PackageInfo pi = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0);
@@ -509,7 +713,7 @@ public final class WebNeoShell {
             if (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0) abi = Build.SUPPORTED_ABIS[0];
             o.put("shell", "native");
             o.put("platform", "android");
-            o.put("shellVersion", "Beta 3.1-native");
+            o.put("shellVersion", "Beta 4-native");
             o.put("versionName", versionName);
             o.put("versionCode", versionCode);
             o.put("packageName", activity.getPackageName());
@@ -542,7 +746,7 @@ public final class WebNeoShell {
                 "perm.status", "perm.request", "perm.openSettings",
                 "lifecycle.state", "lifecycle.keepAlive", "storage.info",
                 "crypto.available", "crypto.seal", "crypto.open", "crypto.fingerprint",
-                "file.saveDownload", "app.installApk", "intent.open"
+                "file.saveDownload", "app.installApk", "intent.open", "net.request"
         };
         for (String m : list) methods.put(m);
         JSONObject features = new JSONObject();

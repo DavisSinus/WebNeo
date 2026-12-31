@@ -1644,7 +1644,7 @@ export function confirmPluginInstall({ meta, source = '', update = false, builti
       <div class="pp-section">请求的权限（${perms.length}）</div>
       ${m.legacy ? `<div class="pp-warn">${icon('warning')}<span>这是未声明 <code class="inline-code">permissions</code> 的旧版插件：按兼容模式授予除「访问网络」外的全部常规权限，建议只在信任来源时安装。</span></div>` : ''}
       <ul class="pp-list">${permissionRows(perms)}</ul>
-      <div class="pp-note">${icon('lock')}<span>插件会在独立的浏览器沙箱（隔离 iframe + 严格 CSP）中运行：看不到 WebNeo 的页面、localStorage、项目数据库与系统桥，未声明网络权限时也无法联网。它只能使用上面列出的能力。</span></div>`;
+      <div class="pp-note">${icon('lock')}<span>插件会在独立的 WebNeo 沙箱（隔离 iframe + 严格 CSP）中运行：看不到 WebNeo 的页面、localStorage、项目数据库与系统桥，未声明网络权限时也无法联网。它只能使用上面列出的能力。</span></div>`;
     const sh = openSheet({
       title: update ? '确认更新插件' : '确认安装插件',
       subtitle: '安装前请核对来源与权限',
@@ -1774,7 +1774,26 @@ export function openPluginSource(rec) {
   });
 }
 
+let _pluginDocsBound = false;
+
+export function closePluginDocs() {
+  const page = document.getElementById('pluginDocsPage');
+  if (!page || !page.classList.contains('open')) return;
+  page.classList.remove('open');
+  page.classList.add('closing');
+  page.setAttribute('aria-hidden', 'true');
+  clearTimeout(page._closeTimer);
+  page._closeTimer = setTimeout(() => {
+    page.classList.remove('closing');
+    page._closeTimer = 0;
+  }, 210);
+}
+
 export function openPluginDocs() {
+  const page = document.getElementById('pluginDocsPage');
+  const bodyEl = document.getElementById('pluginDocsBody');
+  if (!page || !bodyEl) return;
+
   const apiRows = [
     ['WebNeo.plugin({ id, name, version, author, icon, description, permissions, activate })', '声明式元信息：只写对象字面量，WebNeo 静态读取（不会执行代码），permissions 为权限白名单'],
     ['ctx.commands.register({ id, title, icon, run })', '注册命令，出现在命令面板；插件内可用 ctx.commands.run(id) 调用'],
@@ -1807,15 +1826,44 @@ export function openPluginDocs() {
     <table class="docs-table">${apiRows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table>
     <h3 class="docs-h">完整模板</h3>
     <pre class="docs-pre">${highlightCode(PLUGIN_TEMPLATE, 'js')}</pre>`;
-  openSheet({
-    title: '插件开发文档',
-    subtitle: '几行 JavaScript，就能给 WebNeo 加上新能力',
-    content,
-    actions: [
-      { label: '下载模板 .js', icon: 'download', onClick: () => { download('my-webneo-plugin.js', PLUGIN_TEMPLATE, 'text/javascript'); toast('已下载插件模板', { type: 'success' }); } },
-      { label: '复制模板', icon: 'content_copy', variant: 'tonal', onClick: async () => { await copyText(PLUGIN_TEMPLATE); toast('模板已复制', { type: 'success' }); } },
-    ],
+
+  bodyEl.innerHTML = `
+    <div class="plugin-docs-actions">
+      <button type="button" class="btn btn-tonal" id="pluginDocsDownload">${icon('download')}<span>下载模板 .js</span></button>
+      <button type="button" class="btn btn-outlined" id="pluginDocsCopy">${icon('content_copy')}<span>复制模板</span></button>
+    </div>
+    <div class="docs-card">${content}</div>`;
+
+  bodyEl.querySelector('#pluginDocsDownload')?.addEventListener('click', () => {
+    download('my-webneo-plugin.js', PLUGIN_TEMPLATE, 'text/javascript');
+    toast('已下载插件模板', { type: 'success' });
   });
+  bodyEl.querySelector('#pluginDocsCopy')?.addEventListener('click', async () => {
+    const ok = await copyText(PLUGIN_TEMPLATE);
+    toast(ok ? '模板已复制' : '复制失败', { type: ok ? 'success' : 'error' });
+  });
+
+  if (!_pluginDocsBound) {
+    _pluginDocsBound = true;
+    const back = document.getElementById('pluginDocsBack');
+    if (back) {
+      back.innerHTML = icon('arrow_back');
+      back.addEventListener('click', closePluginDocs);
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && page.classList.contains('open')) {
+        e.preventDefault();
+        closePluginDocs();
+      }
+    });
+  }
+
+  clearTimeout(page._closeTimer);
+  page.classList.remove('closing');
+  page.classList.add('open');
+  page.setAttribute('aria-hidden', 'false');
+  const scroller = document.getElementById('pluginDocsScroll');
+  if (scroller) scroller.scrollTop = 0;
 }
 
 export function openPluginEditor(host, onInstalled) {
@@ -1843,6 +1891,6 @@ export function openPluginEditor(host, onInstalled) {
   // put hint text on the left of the action bar
   const hint = document.createElement('span');
   hint.className = 'sheet-action-hint';
-  hint.textContent = '需要 API 说明？查看「开发文档」';
+  hint.textContent = '需要 API 说明？查看「插件开发手册」';
   sh.el.querySelector('.sheet-actions').prepend(hint);
 }

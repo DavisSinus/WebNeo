@@ -40,7 +40,7 @@ async function inflateRaw(data, maxBytes) {
     for (const c of chunks) { out.set(c, off); off += c.length; }
     return out;
   }
-  throw new Error('当前浏览器不支持解压 DEFLATE（请升级系统 WebView）');
+  throw new Error('当前 WebNeo 版本不支持解压 DEFLATE（请升级系统 WebView）');
 }
 
 /**

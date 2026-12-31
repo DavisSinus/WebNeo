@@ -1,5 +1,5 @@
 // WebNeo · Service Worker (app shell precache + runtime stale-while-revalidate cache)
-const VERSION = 'v1.7.4-beta3.1-editor-defaults';
+const VERSION = 'v1.8.52-beta4-settings-fixes';
 const CACHE = 'webneo-shell-' + VERSION;
 const PRECACHE = [
   './',
@@ -12,6 +12,7 @@ const PRECACHE = [
   './js/apk-core.js',
   './js/apk-key.js',
   './js/ai.js',
+  './js/harness.js',
   './js/build.js',
   './js/editor.js',
   './js/mobile-cursor.js',
@@ -34,6 +35,9 @@ const PRECACHE = [
   './vendor/monaco/vs/loader.js',
   './vendor/monaco/vs/editor/editor.main.js',
   './vendor/monaco/vs/editor/editor.main.css',
+  './vendor/fonts/JetBrainsMono-Regular.woff2',
+  './vendor/fonts/FiraCode-Regular.woff2',
+  './vendor/fonts/SourceCodePro-Regular.woff2',
   './vendor/monaco/vs/base/worker/workerMain.js',
   './icons/favicon-32.png',
   './icons/icon-192.png',

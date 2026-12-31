@@ -26,6 +26,8 @@ const TIP_X = 13;
 const TIP_Y = 1.3;
 
 const DRAG_THRESHOLD = 6;
+const DOUBLE_TAP_MS = 320;
+const DOUBLE_TAP_DIST = 34;
 
 export function attachMobileCursor(host) {
   const editor = host?.editor;
@@ -36,7 +38,7 @@ export function attachMobileCursor(host) {
   const layer = document.createElement('div');
   layer.className = 'cursor-layer';
   layer.id = 'cursorLayer';
-  const dropHtml = (kind) => `<div class="cursor-drop" data-drop="${kind}" hidden>${DROP_SVG}</div>`;
+  const dropHtml = (kind) => `<div class="cursor-drop" data-drop="${kind}" hidden><span class="cursor-hit"></span>${DROP_SVG}</div>`;
   layer.innerHTML =
     dropHtml('cursor') + dropHtml('sel-start') + dropHtml('sel-end') +
     '<div class="cursor-menu" hidden role="toolbar" aria-label="编辑操作">' +
@@ -59,8 +61,9 @@ export function attachMobileCursor(host) {
 
   /** Last laid-out tip of each drop, in pane coordinates (tip = point under the caret). */
   const tips = { cursor: null, 'sel-start': null, 'sel-end': null };
-  const st = { drag: null, menuOpen: false, menuAnchor: null, pasteOpen: false, pasteAnchor: null };
+  const st = { drag: null, menuOpen: false, menuAnchor: null, pasteOpen: false, pasteAnchor: null, lastTap: null };
   let raf = 0;
+  let dragRaf = 0;
 
   function schedule() {
     if (raf) return;
@@ -97,6 +100,87 @@ export function attachMobileCursor(host) {
 
   function hideAllDrops() {
     hideDrop('cursor'); hideDrop('sel-start'); hideDrop('sel-end');
+  }
+
+  function setDrop(kind, tip) {
+    if (!tip) { hideDrop(kind); return; }
+    tips[kind] = tip;
+    drops[kind].hidden = false;
+    placeDrop(drops[kind], tip);
+  }
+
+  /**
+   * When both selection handles sit on the same line and are close (e.g. a
+   * one-character selection), their 44px touch targets overlap. Split the hit
+   * areas at the midpoint so the handle underneath stays easy to grab.
+   */
+  function splitSelectionHits() {
+    const hitA = drops['sel-start'].querySelector('.cursor-hit');
+    const hitB = drops['sel-end'].querySelector('.cursor-hit');
+    const a = tips['sel-start'];
+    const b = tips['sel-end'];
+    if (hitA && hitB && a && b && !drops['sel-start'].hidden && !drops['sel-end'].hidden
+        && Math.abs(a.y - b.y) < 6) {
+      const d = b.x - a.x;
+      if (d >= 0 && d < 44) {
+        const cut = Math.max(0, 22 - d / 2).toFixed(1);
+        hitA.style.clipPath = `inset(0 ${cut}px 0 0)`;
+        hitB.style.clipPath = `inset(0 0 0 ${cut}px)`;
+        return;
+      }
+    }
+    if (hitA) hitA.style.clipPath = '';
+    if (hitB) hitB.style.clipPath = '';
+  }
+
+  /**
+   * Double-tap on the caret teardrop: select the word at the caret (checking
+   * the character on either side when the caret sits on its edge). On a
+   * whitespace-only/punctuation-only position, fall back to the line's text.
+   */
+  function selectWordOrLine(pos) {
+    const model = editor.getModel();
+    if (!model || !pos) return false;
+    const lineNo = pos.lineNumber;
+    const maxCol = model.getLineMaxColumn(lineNo);
+    const probes = [pos];
+    if (pos.column > 1) probes.push({ lineNumber: lineNo, column: pos.column - 1 });
+    if (pos.column < maxCol) probes.push({ lineNumber: lineNo, column: pos.column + 1 });
+    for (const p of probes) {
+      const w = model.getWordAtPosition(p);
+      if (w && w.word) {
+        editor.setSelection({ startLineNumber: lineNo, startColumn: w.startColumn, endLineNumber: lineNo, endColumn: w.endColumn });
+        return true;
+      }
+    }
+    const text = model.getLineContent(lineNo);
+    const first = /\S/.exec(text);
+    if (!first) return false;
+    editor.setSelection({ startLineNumber: lineNo, startColumn: first.index + 1, endLineNumber: lineNo, endColumn: maxCol });
+    return true;
+  }
+
+  /** Double-tap on a selection handle expands the selection to full line(s). */
+  function selectForDoubleTap(kind) {
+    const model = editor.getModel();
+    const sel = editor.getSelection();
+    if (!model || !sel) return;
+    closeMenu();
+    closePaste();
+    if (kind === 'cursor') {
+      selectWordOrLine(sel.getPosition());
+    } else if (!sel.isEmpty()) {
+      let endLine = sel.endLineNumber;
+      if (endLine > sel.startLineNumber && sel.endColumn === 1) endLine -= 1;
+      editor.setSelection({
+        startLineNumber: sel.startLineNumber, startColumn: 1,
+        endLineNumber: endLine, endColumn: model.getLineMaxColumn(endLine),
+      });
+    } else {
+      selectWordOrLine(kind === 'sel-start' ? sel.getStartPosition() : sel.getEndPosition());
+    }
+    editor.focus();
+    schedule();
   }
 
   function positionMenu(anchor) {
@@ -141,7 +225,8 @@ export function attachMobileCursor(host) {
   function layout() {
     const model = editor.getModel();
     const sel = editor.getSelection();
-    const focused = editor.hasTextFocus() || !!st.drag;
+    const drag = st.drag;
+    const focused = editor.hasTextFocus() || !!drag;
     if (!model || !sel || !(focused || st.menuOpen || st.pasteOpen)) {
       hideAllDrops();
       if (!st.menuOpen) hideMenuIfBlurred();
@@ -149,33 +234,31 @@ export function attachMobileCursor(host) {
       return;
     }
 
-    if (sel.isEmpty()) {
-      const c = locate(sel.getPosition());
-      if (c) {
-        const tip = { x: c.x, y: c.y + c.h - 1, h: c.h };
-        tips.cursor = tip;
-        drops.cursor.hidden = false;
-        placeDrop(drops.cursor, tip);
-      } else hideDrop('cursor');
+    const tipOf = (c) => c ? { x: c.x, y: c.y + c.h - 1, h: c.h } : null;
+
+    if (drag && drag.kind !== 'cursor') {
+      // Dragging a selection handle: the grabbed teardrop follows the finger
+      // 1:1 while the other handle stays pinned to the anchor endpoint — even
+      // after the selection crosses its anchor (model start/end swap).
+      hideDrop('cursor');
+      const other = drag.kind === 'sel-start' ? 'sel-end' : 'sel-start';
+      setDrop(drag.kind, drag.tip);
+      if (sel.isEmpty()) hideDrop(other);
+      else setDrop(other, tipOf(locate(drag.anchor)));
+    } else if (sel.isEmpty()) {
+      setDrop('cursor', tipOf(locate(sel.getPosition())));
       hideDrop('sel-start');
       hideDrop('sel-end');
     } else {
       hideDrop('cursor');
-      const a = locate(sel.getStartPosition());
-      const b = locate(sel.getEndPosition());
-      if (a) {
-        const tip = { x: a.x, y: a.y + a.h - 1, h: a.h };
-        tips['sel-start'] = tip;
-        drops['sel-start'].hidden = false;
-        placeDrop(drops['sel-start'], tip);
-      } else hideDrop('sel-start');
-      if (b) {
-        const tip = { x: b.x, y: b.y + b.h - 1, h: b.h };
-        tips['sel-end'] = tip;
-        drops['sel-end'].hidden = false;
-        placeDrop(drops['sel-end'], tip);
-      } else hideDrop('sel-end');
+      setDrop('sel-start', tipOf(locate(sel.getStartPosition())));
+      setDrop('sel-end', tipOf(locate(sel.getEndPosition())));
     }
+
+    // Dragging the caret handle itself: keep the teardrop under the finger.
+    if (drag && drag.kind === 'cursor') setDrop('cursor', drag.tip);
+
+    splitSelectionHits();
 
     // menu / paste box follow the caret when the editor scrolls
     if (st.menuOpen) {
@@ -199,19 +282,125 @@ export function attachMobileCursor(host) {
 
   /* ------------------------------ dragging ------------------------------ */
 
-  function setRange(a, b) {
-    const aFirst = a.lineNumber < b.lineNumber || (a.lineNumber === b.lineNumber && a.column <= b.column);
-    const s = aFirst ? a : b;
-    const e = aFirst ? b : a;
-    editor.setSelection({ startLineNumber: s.lineNumber, startColumn: s.column, endLineNumber: e.lineNumber, endColumn: e.column });
-  }
-
   function applyDrag(d, pos) {
     try {
-      if (d.kind === 'cursor') editor.setPosition(pos);
-      else if (d.kind === 'sel-start') setRange(pos, d.anchor);
-      else setRange(d.anchor, pos);
+      const sel = editor.getSelection();
+      if (!sel) return;
+      let s = pos;
+      let e = pos;
+      if (d.kind === 'sel-start') { s = pos; e = d.anchor; }
+      else if (d.kind === 'sel-end') { s = d.anchor; e = pos; }
+      if (d.kind !== 'cursor') {
+        const sFirst = s.lineNumber < e.lineNumber || (s.lineNumber === e.lineNumber && s.column <= e.column);
+        if (!sFirst) { const t = s; s = e; e = t; }
+      }
+      if (sel.startLineNumber === s.lineNumber && sel.startColumn === s.column
+          && sel.endLineNumber === e.lineNumber && sel.endColumn === e.column) return;
+      editor.setSelection({
+        startLineNumber: s.lineNumber, startColumn: s.column,
+        endLineNumber: e.lineNumber, endColumn: e.column,
+      });
     } catch (err) { /* selection can be rejected mid-transaction */ }
+  }
+
+  function dragGeometry(el, kind, pointerId, sx, sy, tip, anchor) {
+    const pr = pane.getBoundingClientRect();
+    const hr = host.hostEl.getBoundingClientRect();
+    const lh = lineHeight();
+    let li = null;
+    try { li = editor.getLayoutInfo ? editor.getLayoutInfo() : null; } catch { /* */ }
+    const cl = li && typeof li.contentLeft === 'number' ? li.contentLeft : 48;
+    const cw = li && typeof li.contentWidth === 'number'
+      ? li.contentWidth : Math.max(40, hr.width - cl - 12);
+    const ox = hr.left - pr.left;
+    const oy = hr.top - pr.top;
+    return {
+      kind, pointerId, el, sx, sy, clientX: sx, clientY: sy,
+      pr, hr, lh, ox, oy, cl, cw, li,
+      // Visual tip may roam over the full text viewport; the selection target
+      // is derived by stepping half a line up from it.
+      minX: ox + cl + 1,
+      maxX: ox + cl + Math.max(20, cw - 2),
+      minY: oy + lh * 0.5 + 2,
+      maxY: oy + Math.max(lh, hr.height - 4),
+      tip0: { x: tip.x, y: tip.y, h: tip.h || lh },
+      tip: { x: tip.x, y: tip.y, h: tip.h || lh },
+      moved: false,
+      anchor,
+      captureEl: null,
+    };
+  }
+
+  function updateDragTip(d) {
+    const x = d.tip0.x + (d.clientX - d.sx);
+    const y = d.tip0.y + (d.clientY - d.sy);
+    d.tip = {
+      x: Math.max(d.minX, Math.min(d.maxX, x)),
+      y: Math.max(d.minY, Math.min(d.maxY, y)),
+      h: d.tip0.h,
+    };
+  }
+
+  /** Native-input style edge scrolling while a caret/selection handle is held near an edge. */
+  function autoScroll(d) {
+    const zoneV = Math.max(30, d.lh * 1.6);
+    const zoneH = 32;
+    let vx = 0;
+    let vy = 0;
+    const cy = d.clientY;
+    const cx = d.clientX;
+    const maxV = Math.max(7, d.lh * 0.9);
+    if (cy < d.hr.top + zoneV) {
+      const f = Math.min(1, (d.hr.top + zoneV - cy) / zoneV);
+      vy = -maxV * f * f;
+    } else if (cy > d.hr.bottom - zoneV) {
+      const f = Math.min(1, (cy - (d.hr.bottom - zoneV)) / zoneV);
+      vy = maxV * f * f;
+    }
+    const leftEdge = d.hr.left + d.cl + zoneH;
+    const rightEdge = d.hr.left + d.cl + d.cw - zoneH;
+    const maxH = Math.max(5, d.lh * 0.45);
+    if (cx < leftEdge) {
+      const f = Math.min(1, (leftEdge - cx) / zoneH);
+      vx = -maxH * f * f;
+    } else if (cx > rightEdge) {
+      const f = Math.min(1, (cx - rightEdge) / zoneH);
+      vx = maxH * f * f;
+    }
+    if (!vx && !vy) return;
+    try {
+      let li = d.li;
+      if (!li) { li = editor.getLayoutInfo ? editor.getLayoutInfo() : null; d.li = li; }
+      const curLeft = editor.getScrollLeft();
+      const curTop = editor.getScrollTop();
+      const maxLeft = Math.max(0, editor.getScrollWidth() - (li ? li.width : d.hr.width));
+      const maxTop = Math.max(0, editor.getScrollHeight() - (li ? li.height : d.hr.height));
+      const nextLeft = Math.max(0, Math.min(maxLeft, curLeft + vx));
+      const nextTop = Math.max(0, Math.min(maxTop, curTop + vy));
+      if (Math.abs(nextTop - curTop) > 0.05) editor.setScrollTop(nextTop);
+      if (Math.abs(nextLeft - curLeft) > 0.05) editor.setScrollLeft(nextLeft);
+    } catch { /* scrolling is best-effort */ }
+  }
+
+  function dragTick() {
+    dragRaf = 0;
+    const d = st.drag;
+    if (!d) return;
+    dragRaf = requestAnimationFrame(dragTick);
+    if (!d.moved) return;
+    autoScroll(d);
+    // The teardrop tip hangs just under the line; aim half a line above it so
+    // the first frame stays on the current character/line (no initial jump).
+    const x = d.pr.left + d.tip.x;
+    const y = d.pr.top + d.tip.y - d.lh * 0.5;
+    let target = null;
+    // Monaco hit-tests the DOM under this point; let it pass through our overlay
+    // once per animation frame (not once per raw pointermove).
+    layer.classList.add('hitpass');
+    try { target = editor.getTargetAtClientPoint(x, y); } catch { target = null; }
+    finally { layer.classList.remove('hitpass'); }
+    const pos = target && target.position;
+    if (pos) applyDrag(d, pos);
   }
 
   function bindDrop(el, kind) {
@@ -219,54 +408,61 @@ export function attachMobileCursor(host) {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       const tip = tips[kind];
       if (!tip) return;
+      const now = performance.now();
+      const last = st.lastTap;
+      if (last && last.kind === kind && now - last.time <= DOUBLE_TAP_MS
+          && Math.abs(e.clientX - last.x) <= DOUBLE_TAP_DIST
+          && Math.abs(e.clientY - last.y) <= DOUBLE_TAP_DIST) {
+        e.preventDefault();
+        e.stopPropagation();
+        st.lastTap = null;
+        selectForDoubleTap(kind);
+        return;
+      }
+      st.lastTap = null;
       e.preventDefault();
       e.stopPropagation();
-      const pr = pane.getBoundingClientRect();
-      try { el.setPointerCapture(e.pointerId); } catch { /* */ }
+      const sel = editor.getSelection();
+      const d = dragGeometry(el, kind, e.pointerId, e.clientX, e.clientY, tip,
+        kind === 'cursor' ? null
+          : (kind === 'sel-start' ? sel.getEndPosition() : sel.getStartPosition()));
+      const captureEl = e.target && e.target.setPointerCapture ? e.target : el;
+      try { captureEl.setPointerCapture(e.pointerId); d.captureEl = captureEl; } catch { /* */ }
+      st.drag = d;
       el.classList.add('dragging');
       closeMenu();
       closePaste();
-      const sel = editor.getSelection();
-      st.drag = {
-        kind, pointerId: e.pointerId, el,
-        sx: e.clientX, sy: e.clientY,
-        tx: pr.left + tip.x, ty: pr.top + tip.y,
-        moved: false,
-        anchor: kind === 'cursor' ? null
-          : (kind === 'sel-start' ? sel.getEndPosition() : sel.getStartPosition()),
-      };
+      if (!dragRaf) dragRaf = requestAnimationFrame(dragTick);
     });
 
     el.addEventListener('pointermove', (e) => {
       const d = st.drag;
       if (!d || d.pointerId !== e.pointerId) return;
       e.preventDefault();
+      d.clientX = e.clientX;
+      d.clientY = e.clientY;
       const dx = e.clientX - d.sx;
       const dy = e.clientY - d.sy;
       if (!d.moved && dx * dx + dy * dy < DRAG_THRESHOLD * DRAG_THRESHOLD) return;
       d.moved = true;
-      const lh = lineHeight();
-      // translate the finger delta into "caret line" space (the tip hangs right under the line).
-      // Monaco hit-tests with document.elementFromPoint, so let pointer events pass through our
-      // own overlay for the duration of the lookup — otherwise the drop would hit itself.
-      layer.classList.add('hitpass');
-      let target = null;
-      try { target = editor.getTargetAtClientPoint(d.tx + dx, d.ty + dy - lh * 0.5); } catch { target = null; }
-      layer.classList.remove('hitpass');
-      const pos = target && target.position;
-      if (!pos) return;
-      applyDrag(d, pos);
+      updateDragTip(d);
+      // Follow the finger at event rate (transform only); text hit-testing runs
+      // once per animation frame in dragTick.
+      placeDrop(d.el, d.tip);
     });
 
     const finish = (e, cancelled) => {
       const d = st.drag;
       if (!d || d.pointerId !== e.pointerId) return;
       st.drag = null;
+      if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = 0; }
       d.el.classList.remove('dragging');
-      try { d.el.releasePointerCapture(e.pointerId); } catch { /* */ }
+      try { (d.captureEl || d.el).releasePointerCapture(e.pointerId); } catch { /* */ }
       if (!cancelled && !d.moved) {
         openMenuFor(kind);
+        st.lastTap = { kind, time: performance.now(), x: e.clientX, y: e.clientY };
       } else {
+        st.lastTap = null;
         editor.focus();
       }
       schedule();
@@ -399,6 +595,7 @@ export function attachMobileCursor(host) {
     const t = e.target;
     if (t && t.closest && (t.closest('.cursor-menu') || t.closest('.cursor-paste') || t.closest('.cursor-drop'))) return;
     closeMenu();
+    st.lastTap = null;
     if (st.pasteOpen) { closePaste(); }
   }, true);
 

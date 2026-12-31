@@ -5,9 +5,24 @@
 export const MANIFEST_NAME = 'WebappManifest.json';
 export const WEBAPP_SOURCE_DIR = 'native';
 
+export const PROJECT_TYPES = ['APK', 'PWA'];
 export const PACKAGING_MODES = ['COMPILE', 'ONLINE'];
 export const RESOURCE_MODES = ['BUNDLED_ASSETS', 'REMOTE'];
 export const PERF_MODES = ['BALANCED', 'SPEED', 'SIZE'];
+
+function normEnum(value, allowed, fallback) {
+  const v = String(value || '').trim().toUpperCase();
+  return allowed.includes(v) ? v : fallback;
+}
+
+function normRelPath(value) {
+  return String(value || '').trim().replace(/^\/+|\/+$/g, '');
+}
+
+function clampSdk(value, fallback, min, max) {
+  const n = parseInt(value, 10);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+}
 
 export function formatDate(ts) {
   const d = new Date(ts || Date.now());
@@ -29,23 +44,33 @@ export function uuidv4() {
 /** Build a fresh descriptor with the exact field order the IDE writes. */
 export function createWebappManifest(opts = {}) {
   const now = Date.now();
-  const src = String(opts.webSourcePath || WEBAPP_SOURCE_DIR).replace(/^\/+|\/+$/g, '') || WEBAPP_SOURCE_DIR;
+  // Explicit empty string means the web root is the project root (converted pure-Web projects);
+  // only an omitted value falls back to the WebApp default `native` directory.
+  const src = (opts.webSourcePath === undefined || opts.webSourcePath === null)
+    ? WEBAPP_SOURCE_DIR
+    : normRelPath(opts.webSourcePath);
+  const appName = String(opts.appName || 'ApkProject').trim() || 'ApkProject';
+  const minSdk = clampSdk(opts.minSdk, 24, 24, 35);
+  const targetSdk = Math.max(minSdk, clampSdk(opts.targetSdk, 34, 24, 35));
   return {
-    appName: opts.appName || 'ApkProject',
-    packageName: opts.packageName || 'com.example.app',
-    versionName: opts.versionName || '1.0',
-    versionCode: Number(opts.versionCode) || 1,
-    projectType: opts.projectType || 'APK',
-    websiteUrl: opts.websiteUrl || '',
-    iconPath: opts.iconPath || '',
-    splashImagePath: opts.splashImagePath || '',
+    appName,
+    packageName: String(opts.packageName || 'com.example.app').trim(),
+    versionName: String(opts.versionName || '1.0').trim() || '1.0',
+    versionCode: Math.max(1, parseInt(opts.versionCode, 10) || 1),
+    projectType: normEnum(opts.projectType, PROJECT_TYPES, 'APK'),
+    websiteUrl: String(opts.websiteUrl || '').trim(),
+    iconPath: normRelPath(opts.iconPath),
+    splashImagePath: normRelPath(opts.splashImagePath),
     webSourcePath: src,
-    entryFileName: opts.entryFileName || 'index.html',
-    packagingMode: opts.packagingMode || 'COMPILE',
-    resourceMode: opts.resourceMode || 'BUNDLED_ASSETS',
-    enablePackageProtection: !!opts.enablePackageProtection,
-    protectionOptions: typeof opts.protectionOptions === 'string' ? opts.protectionOptions : JSON.stringify(opts.protectionOptions || []),
-    startupPerformanceMode: opts.startupPerformanceMode || 'BALANCED',
+    entryFileName: String(opts.entryFileName || 'index.html').trim().replace(/^\/+/, '') || 'index.html',
+    packagingMode: normEnum(opts.packagingMode, PACKAGING_MODES, 'COMPILE'),
+    resourceMode: normEnum(opts.resourceMode, RESOURCE_MODES, 'BUNDLED_ASSETS'),
+    startupPerformanceMode: normEnum(opts.startupPerformanceMode, PERF_MODES, 'BALANCED'),
+    minSdk,
+    targetSdk,
+    shortName: String(opts.shortName || '').trim(),
+    description: String(opts.description || '').trim(),
+    themeColor: String(opts.themeColor || '').trim(),
     createTime: Number(opts.createTime) || now,
     createDate: opts.createDate || formatDate(now),
     lastModified: now,
@@ -61,14 +86,32 @@ export function readWebappManifest(files) {
   try {
     const obj = JSON.parse(raw);
     if (!obj || typeof obj !== 'object') return null;
+    // Protection fields were removed from the schema; silently strip them from old manifests.
+    const { enablePackageProtection, protectionOptions, ...rest } = obj;
+    const appName = String(obj.appName || '').trim();
+    const minSdkRaw = obj.minSdk !== undefined && obj.minSdk !== null ? parseInt(obj.minSdk, 10) : undefined;
+    const targetSdkRaw = obj.targetSdk !== undefined && obj.targetSdk !== null ? parseInt(obj.targetSdk, 10) : undefined;
     return {
-      ...obj,
-      appName: String(obj.appName || '').trim(),
+      ...rest,
+      appName,
       packageName: String(obj.packageName || '').trim(),
-      versionName: String(obj.versionName || '1.0').trim(),
+      versionName: String(obj.versionName || '1.0').trim() || '1.0',
       versionCode: Math.max(1, parseInt(obj.versionCode, 10) || 1),
-      webSourcePath: String(obj.webSourcePath || '').replace(/^\/+|\/+$/g, ''),
-      entryFileName: String(obj.entryFileName || 'index.html').trim(),
+      projectType: normEnum(obj.projectType, PROJECT_TYPES, 'APK'),
+      websiteUrl: String(obj.websiteUrl || '').trim(),
+      iconPath: normRelPath(obj.iconPath),
+      splashImagePath: normRelPath(obj.splashImagePath),
+      webSourcePath: normRelPath(obj.webSourcePath),
+      entryFileName: String(obj.entryFileName || 'index.html').trim().replace(/^\/+/, '') || 'index.html',
+      packagingMode: normEnum(obj.packagingMode, PACKAGING_MODES, 'COMPILE'),
+      resourceMode: normEnum(obj.resourceMode, RESOURCE_MODES, 'BUNDLED_ASSETS'),
+      startupPerformanceMode: normEnum(obj.startupPerformanceMode, PERF_MODES, 'BALANCED'),
+      minSdk: Number.isFinite(minSdkRaw) ? Math.max(24, Math.min(35, minSdkRaw)) : null,
+      targetSdk: Number.isFinite(targetSdkRaw) ? Math.max(24, Math.min(35, targetSdkRaw)) : null,
+      shortName: String(obj.shortName || '').trim(),
+      description: String(obj.description || '').trim(),
+      themeColor: String(obj.themeColor || '').trim(),
+      generatedBy: String(obj.generatedBy || 'WebNeo IDE').trim() || 'WebNeo IDE',
     };
   } catch {
     return null;
@@ -113,7 +156,7 @@ export function flattenWebappProject(project) {
     else if (!dir) files[path] = content;
   }
   if (!Object.keys(files).length) return project;
-  return { ...project, files, entry: mf.entryFileName || 'index.html' };
+  return { ...project, files, entry: mf.entryFileName || 'index.html', manifest: mf, sourceRoot: dir };
 }
 
 export function isValidPackageName(pkg) {

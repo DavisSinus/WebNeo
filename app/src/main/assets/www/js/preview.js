@@ -467,6 +467,23 @@ function phpNavRuntime(currentPath) {
   if (window.__webneoPhpNav) return; window.__webneoPhpNav = true;
   var current = ${cur} || 'index.php';
   function send(msg) { try { parent.postMessage(Object.assign({ source: 'webneo-preview' }, msg), '*'); } catch (e) {} }
+  function scrollToEl(el) {
+    if (!el) return;
+    try {
+      // Only scroll this iframe's own viewport. target.scrollIntoView() also scrolls overflow:hidden
+      // ancestors in the WebNeo shell (e.g. #view-preview), which slid the hidden console panel into view.
+      var html = document.documentElement;
+      var body = document.body;
+      var rootStyle = getComputedStyle(html);
+      var top = el.getBoundingClientRect().top + (window.pageYOffset || html.scrollTop || (body && body.scrollTop) || 0);
+      var pad = parseFloat(rootStyle.scrollPaddingTop) || 0;
+      var margin = parseFloat(getComputedStyle(el).scrollMarginTop) || 0;
+      var y = Math.max(0, Math.round(top - pad - margin));
+      var smooth = rootStyle.scrollBehavior === 'smooth';
+      try { window.scrollTo({ top: y, behavior: smooth ? 'smooth' : 'auto' }); }
+      catch (e2) { window.scrollTo(0, y); }
+    } catch (e) {}
+  }
   function resolve(href) {
     try {
       var u = new URL(String(href), 'https://webneo.local/' + current.replace(/^\\/+/, ''));
@@ -474,19 +491,32 @@ function phpNavRuntime(currentPath) {
       return { url: u.pathname + u.search };
     } catch (e) { return null; }
   }
-  document.addEventListener('click', function (e) {
-    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+  window.addEventListener('click', function (e) {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    var a = e.target && e.target.closest ? e.target.closest('a[href], area[href]') : null;
     if (!a) return;
-    if (a.target === '_blank' || a.hasAttribute('download')) return;
+    if (a.hasAttribute('download')) return;
     var href = a.getAttribute('href') || '';
-    if (!href || href.charAt(0) === '#' || /^(mailto|tel|javascript|blob|data):/i.test(href)) return;
+    if (!href) { e.preventDefault(); e.stopPropagation(); try { window.scrollTo(0, 0); } catch (err) {} return; }
+    if (href.charAt(0) === '#') {
+      // 同页锚点必须自己滚动：srcdoc 里默认的 #hash 会按父页面 URL 解析，导致预览被导航到 app 壳
+      e.preventDefault(); e.stopPropagation();
+      var rawId = href.slice(1), id = rawId;
+      try { id = decodeURIComponent(rawId); } catch (err) {}
+      if (!id) { try { window.scrollTo(0, 0); } catch (err) {} return; }
+      var target = document.getElementById(id) || document.getElementsByName(id)[0];
+      scrollToEl(target);
+      return;
+    }
+    if (/^(mailto|tel|javascript|blob|data):/i.test(href)) return;
     var r = resolve(href);
     if (!r) return;
     e.preventDefault();
     if (r.external) { send({ kind: 'php-external', url: r.external }); return; }
     send({ kind: 'php-request', method: 'GET', url: r.url });
-  }, true);
-  document.addEventListener('submit', function (e) {
+  });
+  window.addEventListener('submit', function (e) {
+    if (e.defaultPrevented) return;
     var form = e.target;
     if (!form || form.tagName !== 'FORM') return;
     e.preventDefault();
@@ -514,7 +544,129 @@ function phpNavRuntime(currentPath) {
       body = {};
     }
     send({ kind: 'php-request', method: method, url: url, body: body });
-  }, true);
+  });
+})();`;
+}
+
+// Injected into plain HTML previews: same-project page links and form submits are routed
+// back to the parent, which rebuilds the preview from the target HTML file. Without this,
+// a sandboxed srcdoc iframe resolves `page2.html` against the app shell origin and leaves the preview.
+function staticNavRuntime(currentPath, search = '', hash = '') {
+  const cur = JSON.stringify(String(currentPath || 'index.html').replace(/^\/+/, ''));
+  const q = JSON.stringify(String(search || ''));
+  const h = JSON.stringify(String(hash || ''));
+  return `(function () {
+  if (window.__webneoStaticNav) return; window.__webneoStaticNav = true;
+  var current = ${cur} || 'index.html';
+  var pageSearch = ${q} || '';
+  var pageHash = ${h} || '';
+  window.__webneoPage = { path: current, search: pageSearch, hash: pageHash, query: pageSearch.replace(/^\\?/, '') };
+  function send(msg) { try { parent.postMessage(Object.assign({ source: 'webneo-preview' }, msg), '*'); } catch (e) {} }
+  function scrollToEl(el) {
+    if (!el) return;
+    try {
+      // Only scroll this iframe's own viewport. target.scrollIntoView() also scrolls overflow:hidden
+      // ancestors in the WebNeo shell (e.g. #view-preview), which slid the hidden console panel into view.
+      var html = document.documentElement;
+      var body = document.body;
+      var rootStyle = getComputedStyle(html);
+      var top = el.getBoundingClientRect().top + (window.pageYOffset || html.scrollTop || (body && body.scrollTop) || 0);
+      var pad = parseFloat(rootStyle.scrollPaddingTop) || 0;
+      var margin = parseFloat(getComputedStyle(el).scrollMarginTop) || 0;
+      var y = Math.max(0, Math.round(top - pad - margin));
+      var smooth = rootStyle.scrollBehavior === 'smooth';
+      try { window.scrollTo({ top: y, behavior: smooth ? 'smooth' : 'auto' }); }
+      catch (e2) { window.scrollTo(0, y); }
+    } catch (e) {}
+  }
+  function resolve(href) {
+    var base = 'https://webneo.local/' + current.split('/').map(encodeURIComponent).join('/');
+    try {
+      var rawHref = String(href);
+      var u = new URL(rawHref, base);
+      if (u.host !== 'webneo.local' || /^(?:https?:)?\\/\\//i.test(rawHref)) return { external: u.href };
+      var path = u.pathname.replace(/^\\/+/, '');
+      try { path = decodeURIComponent(path); } catch (e) {}
+      if (!path) path = current;
+      return { path: path, search: u.search || '', hash: u.hash || '' };
+    } catch (e) { return null; }
+  }
+  function formBody(form) {
+    var body = {};
+    try {
+      var fd = new FormData(form);
+      fd.forEach(function (v, k) {
+        if (typeof v !== 'string') return;
+        if (k.indexOf('[]') > -1) { var key = k.slice(0, -2); if (!Array.isArray(body[key])) body[key] = []; body[key].push(v); return; }
+        if (k in body) { if (!Array.isArray(body[k])) body[k] = [body[k]]; body[k].push(v); } else body[k] = v;
+      });
+    } catch (err) {}
+    return body;
+  }
+  function toQuery(body) {
+    var parts = [];
+    Object.keys(body).forEach(function (k) {
+      var v = body[k];
+      if (Array.isArray(v)) v.forEach(function (x) { parts.push(encodeURIComponent(k + '[]') + '=' + encodeURIComponent(x)); });
+      else parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(v));
+    });
+    return parts.join('&');
+  }
+  window.addEventListener('click', function (e) {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    var a = e.target && e.target.closest ? e.target.closest('a[href], area[href]') : null;
+    if (!a) return;
+    if (a.hasAttribute('download')) return;
+    var href = a.getAttribute('href') || '';
+    if (!href) { e.preventDefault(); e.stopPropagation(); try { window.scrollTo(0, 0); } catch (err) {} return; }
+    if (href.charAt(0) === '#') {
+      // 同页锚点必须自己滚动：srcdoc 里默认的 #hash 会按父页面 URL 解析，导致预览被导航到 app 壳
+      e.preventDefault(); e.stopPropagation();
+      var rawId = href.slice(1), id = rawId;
+      try { id = decodeURIComponent(rawId); } catch (err) {}
+      pageHash = href;
+      if (window.__webneoPage) window.__webneoPage.hash = href;
+      if (!id) { try { window.scrollTo(0, 0); } catch (err) {} return; }
+      var target = document.getElementById(id) || document.getElementsByName(id)[0];
+      scrollToEl(target);
+      return;
+    }
+    if (/^(mailto|tel|javascript|blob|data):/i.test(href)) return;
+    var r = resolve(href);
+    if (!r) return;
+    e.preventDefault(); e.stopPropagation();
+    if (r.external) { send({ kind: 'external-link', url: r.external }); return; }
+    send({ kind: 'static-request', method: 'GET', url: r.path + r.search + r.hash, path: r.path, search: r.search, hash: r.hash });
+  });
+  window.addEventListener('submit', function (e) {
+    if (e.defaultPrevented) return;
+    var f = e.target;
+    if (!f || f.tagName !== 'FORM') return;
+    if (f.target === '_blank') return;
+    var method = String(f.getAttribute('method') || 'GET').toUpperCase();
+    var action = f.getAttribute('action') || '';
+    var r = resolve(action || current);
+    if (!r) return;
+    e.preventDefault(); e.stopPropagation();
+    if (r.external) { send({ kind: 'blocked-nav', url: r.external }); return; }
+    var body = formBody(f);
+    if (method === 'GET') {
+      var qs = toQuery(body);
+      send({ kind: 'static-request', method: 'GET', url: r.path + (qs ? '?' + qs : '') + r.hash, path: r.path, search: qs ? '?' + qs : '', hash: r.hash });
+    } else {
+      // 纯静态预览没有后端：POST 仍打开 action 指向的页面（不伪造服务端处理结果）
+      send({ kind: 'static-request', method: method, url: r.path + r.search + r.hash, path: r.path, search: r.search, hash: r.hash, body: body });
+    }
+  });
+  function scrollHash() {
+    if (!pageHash || pageHash === '#') return;
+    var id = pageHash.slice(1);
+    try { id = decodeURIComponent(id); } catch (e) {}
+    var el = document.getElementById(id) || document.getElementsByName(id)[0];
+    scrollToEl(el);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { setTimeout(scrollHash, 40); });
+  else setTimeout(scrollHash, 40);
 })();`;
 }
 
@@ -833,6 +985,29 @@ export function buildDoc(project, htmlPath, sourceOverride) {
   return { doc, path };
 }
 
+/**
+ * srcdoc iframes are always about:srcdoc, so location.search / location.hash would be empty.
+ * For static multi-page navigation, expose the navigated URL parts through window.__webneoPage
+ * and rewrite the common direct reads in page scripts (source files are untouched).
+ */
+function rewriteLocationRefs(doc, search, hash) {
+  const hasSearch = !!search;
+  const hasHash = !!hash;
+  if (!hasSearch && !hasHash) return;
+  const replaceIn = (text) => {
+    let out = String(text || '');
+    if (hasSearch) out = out.replace(/(^|[^.\w$])location\.search\b/g, '$1(window.__webneoPage?(window.__webneoPage.search||\'\'):location.search)');
+    if (hasHash) out = out.replace(/(^|[^.\w$])location\.hash\b/g, '$1(window.__webneoPage?(window.__webneoPage.hash||\'\'):location.hash)');
+    return out;
+  };
+  doc.querySelectorAll('script').forEach((sc) => {
+    if (sc.hasAttribute('src') || sc.hasAttribute('data-webneo-runtime') || sc.hasAttribute('data-webneo-device-runtime')) return;
+    const raw = sc.textContent || '';
+    if (!/location\s*\.\s*(?:search|hash)\b/.test(raw)) return;
+    sc.textContent = replaceIn(raw);
+  });
+}
+
 function appendRuntime(doc, source) {
   const s = doc.createElement('script');
   s.setAttribute('data-webneo-runtime', '1');
@@ -936,6 +1111,13 @@ export function phpPreviewTarget(project, opts = {}) {
   if (!projectHasPhp(project)) return '';
   if (opts.phpRequest && opts.phpRequest.url) return String(opts.phpRequest.url);
   const files = project.files || {};
+  // The file currently open in Monaco is the preview target: an explicit .php page runs in the
+  // PHP runtime, while an explicit .html page stays a plain HTML preview (don't auto-promote index.php).
+  const explicit = String(opts.htmlPath || '').trim().replace(/^\/+/, '');
+  if (explicit && files[explicit] !== undefined) {
+    if (/\.php$/i.test(explicit)) return explicit;
+    if (/\.html?$/i.test(explicit)) return '';
+  }
   const auto = phpAutoEntry(project);
   if (auto) return auto;
   if (project.entry && /\.php$/i.test(project.entry) && files[project.entry] !== undefined) return project.entry;
@@ -980,7 +1162,7 @@ export async function buildPreviewHtml(project, opts = {}) {
     }
   }
 
-  const { doc } = buildDoc(project, phpInfo ? phpInfo.path : (opts.htmlPath || undefined), sourceOverride);
+  const { doc, path: docPath } = buildDoc(project, phpInfo ? phpInfo.path : (opts.htmlPath || undefined), sourceOverride);
   if (phpInfo) {
     // PHP preview: route links/forms back to the PHP runtime. Visual editing suppresses navigation
     // so tapping a link/button selects it instead of triggering a PHP request.
@@ -993,9 +1175,19 @@ export async function buildPreviewHtml(project, opts = {}) {
   if (opts.device && DEVICE_PROFILES[opts.device] && mode !== 'export' && mode !== 'visual') {
     applyDeviceProfile(doc, DEVICE_PROFILES[opts.device]);
   }
+  if (!phpInfo && mode !== 'export' && mode !== 'visual') {
+    // 必须排在页面自身脚本之前：window.__webneoPage 供脚本读取，导航拦截覆盖首屏链接
+    const nav = doc.createElement('script');
+    nav.setAttribute('data-webneo-runtime', '1');
+    nav.textContent = staticNavRuntime(docPath, opts.staticSearch, opts.staticHash);
+    const first = doc.head.firstChild;
+    if (first) doc.head.insertBefore(nav, first); else doc.head.appendChild(nav);
+    rewriteLocationRefs(doc, opts.staticSearch, opts.staticHash);
+  }
   if (mode !== 'export') {
     appendRuntime(doc, RUNTIME_CONSOLE);
-    appendRuntime(doc, RUNTIME_NAV_GUARD);
+    // 预览内导航拦截已由 PHP / 静态导航运行时负责；不再注入 RUNTIME_NAV_GUARD，
+    // 否则 document 捕获阶段会吞掉点击/提交事件，导致 PHP 表单与链接无法走运行时请求。
     if (mode === 'visual') appendRuntime(doc, RUNTIME_VISUAL);
   } else {
     doc.querySelectorAll('*').forEach((el) => {
@@ -1065,6 +1257,16 @@ export function fitDevice(stageEl, wrapEl, device) {
 
 /* ------------------------------ preview host ------------------------------ */
 
+const PREVIEW_SANDBOX = 'allow-scripts allow-modals allow-forms allow-popups allow-downloads';
+const PORT_PREVIEW_SANDBOX = `${PREVIEW_SANDBOX} allow-same-origin`;
+
+function isDedicatedPortUrl(url) {
+  try {
+    const u = new URL(String(url || ''), location.href);
+    return /^p\d{1,5}\.webneo\.local$/i.test(u.hostname);
+  } catch { return false; }
+}
+
 export class PreviewHost {
   /**
    * @param {HTMLIFrameElement} iframe
@@ -1076,12 +1278,16 @@ export class PreviewHost {
     this.onConsole = opts.onConsole;
     this.onReady = opts.onReady;
     this.onBody = opts.onBody;
+    this.onExternalLink = opts.onExternalLink;
+    this.onBlockedNav = opts.onBlockedNav;
     this.onVisualReady = opts.onVisualReady;
     this.onSelect = opts.onSelect;
     this.onDeselect = opts.onDeselect;
     this.onRestored = opts.onRestored;
     this.onPhpLoading = opts.onPhpLoading;
     this.onPhpLoaded = opts.onPhpLoaded;
+    this.onLoading = opts.onLoading;
+    this.onLoaded = opts.onLoaded;
     this.onNotice = opts.onNotice;
     this.logs = [];
     this._onMessage = this._handleMessage.bind(this);
@@ -1090,6 +1296,7 @@ export class PreviewHost {
     this._currentSrcdoc = '';
     this._expectFrameLoad = false;
     this._onFrameLoad = () => {
+      try { this.onLoaded?.(this.name); } catch { /* */ }
       if (this._expectFrameLoad) { this._expectFrameLoad = false; return; }
       // If the preview had already loaded and then navigated away (e.g. to https://webneo.local/),
       // restore the original project page instead of leaving the iframe on a broken page.
@@ -1107,6 +1314,37 @@ export class PreviewHost {
     this.iframe.removeEventListener('load', this._onFrameLoad);
   }
 
+  _handleStaticRequest(m) {
+    if (!this._project) return;
+    let target = String(m.path || '').replace(/^\/+/, '');
+    try { target = decodeURIComponent(target); } catch { /* keep raw */ }
+    target = target.replace(/^\.\//, '');
+    const files = this._project.files || {};
+    const candidates = [target];
+    if (!target || /\/$/.test(target)) candidates.unshift(target + 'index.html');
+    else if (!/\.[^/]+$/.test(target)) candidates.push(target + '.html', target + '/index.html');
+    const hit = candidates.find((c) => c && Object.prototype.hasOwnProperty.call(files, c) && /\.html?$/i.test(c));
+    const next = { ...(this._opts || {}) };
+    delete next.staticSearch;
+    delete next.staticHash;
+    if (hit) {
+      next.htmlPath = hit;
+      next.staticSearch = m.search || '';
+      next.staticHash = m.hash || '';
+      this.render(this._project, next);
+      return;
+    }
+    if (/\.php$/i.test(target) && projectHasPhp(this._project)) {
+      next.phpRequest = { method: m.method || 'GET', url: target + (m.search || ''), body: m.body || {} };
+      this.render(this._project, next);
+      return;
+    }
+    const label = target || m.url || '';
+    const msg = `[预览] 找不到本地页面：${label}`;
+    this.logs.push({ level: 'warn', text: msg, ts: Date.now() });
+    this.onConsole?.('warn', msg, this.name);
+  }
+
   _handleMessage(e) {
     if (e.source !== this.iframe.contentWindow) return;
     const m = e.data;
@@ -1116,6 +1354,18 @@ export class PreviewHost {
         if (this._project) {
           const next = { ...(this._opts || {}), phpRequest: { method: m.method || 'GET', url: m.url || '', body: m.body || {} } };
           this.render(this._project, next);
+        }
+        return;
+      }
+      if (m.kind === 'static-request') {
+        this._handleStaticRequest(m);
+        return;
+      }
+      if (m.kind === 'external-link') {
+        const url = String(m.url || '');
+        if (/^https?:\/\//i.test(url)) {
+          try { this.onExternalLink?.(url); } catch { /* ignore */ }
+          if (!this.onExternalLink) this.onConsole?.('sys', `外部链接：${url}`);
         }
         return;
       }
@@ -1152,6 +1402,7 @@ export class PreviewHost {
     this._opts = opts;
     this._url = '';
     const phpTarget = phpPreviewTarget(project, opts);
+    try { this.onLoading?.({ target: phpTarget || opts.htmlPath || project.entry || '', name: this.name }); } catch { /* */ }
     if (phpTarget) {
       try { this.onPhpLoading?.({ target: phpTarget, request: opts.phpRequest || null, name: this.name }); } catch { /* */ }
     }
@@ -1159,7 +1410,10 @@ export class PreviewHost {
     try {
       html = await buildPreviewHtml(project, opts);
     } catch (e) {
-      if (seq === this._seq && phpTarget) { try { this.onPhpLoaded?.({ target: phpTarget, error: e }); } catch { /* */ } }
+      if (seq === this._seq) {
+        try { this.onLoaded?.({ error: e, name: this.name }); } catch { /* */ }
+        if (phpTarget) { try { this.onPhpLoaded?.({ target: phpTarget, error: e }); } catch { /* */ } }
+      }
       throw e;
     }
     if (seq !== this._seq) return html;   // a newer render superseded this one
@@ -1168,21 +1422,40 @@ export class PreviewHost {
     this.loaded = false;
     this._currentSrcdoc = html;
     this._expectFrameLoad = true;
+    if (this.iframe.getAttribute('sandbox') !== PREVIEW_SANDBOX) {
+      this.iframe.setAttribute('sandbox', PREVIEW_SANDBOX);
+    }
     if (this.iframe.hasAttribute('src')) this.iframe.removeAttribute('src');
     this.iframe.srcdoc = html;
     return html;
   }
 
-  /** Load a real URL into the preview iframe (used by native port forwarding: /__port/<p>/). */
+  /** Load a real URL into the preview iframe (native port preview: dedicated per-port host). */
   loadUrl(url) {
-    this._seq = (this._seq || 0) + 1;
+    const seq = (this._seq = (this._seq || 0) + 1);
     this._url = url;
     this.logs = [];
     this.loaded = false;
     this._currentSrcdoc = '';
     this._expectFrameLoad = false;
-    this.iframe.removeAttribute('srcdoc');
-    this.iframe.src = url;
+    try { this.onLoading?.({ target: url, name: this.name }); } catch { /* */ }
+    const sandbox = isDedicatedPortUrl(url) ? PORT_PREVIEW_SANDBOX : PREVIEW_SANDBOX;
+    if (this.iframe.getAttribute('sandbox') !== sandbox) {
+      this.iframe.setAttribute('sandbox', sandbox);
+    }
+    const hadSrcdoc = this.iframe.hasAttribute('srcdoc');
+    if (hadSrcdoc) this.iframe.removeAttribute('srcdoc');
+    const assign = () => {
+      if (this._seq !== seq || this._url !== url) return;
+      this.iframe.src = url;
+    };
+    if (hadSrcdoc) {
+      // Chromium/Android WebView can drop a frame navigation issued in the same task as removing
+      // a sandboxed srcdoc document; give the frame one tick to detach the srcdoc document first.
+      setTimeout(assign, 48);
+    } else {
+      assign();
+    }
   }
 
   post(msg) {

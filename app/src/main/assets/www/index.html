@@ -18,10 +18,11 @@
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="stylesheet" href="css/app.css">
+  <link rel="preload" href="vendor/fonts/JetBrainsMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <script>
     // 原生宿主 Shell（Android WebNeoHost）：
     //  - 启动令牌：壳把一次性随机令牌放在 URL 片段（#__wt=…），读取后立刻从地址抹掉；预览 iframe 是独立沙盒源，读不到这个令牌，
-    //    也就无法完成 init() 握手。浏览器打开时没有 WebNeoHost，一切自动回退到纯 Web 实现。
+    //    也就无法完成 init() 握手。非原生环境打开时没有 WebNeoHost，一切自动回退到纯 Web 实现。
     //  - 事件队列：宿主可能在任何模块加载前就推送事件（lifecycle / term.data …），先缓冲，host.js 注册监听时回放。
     (function () {
       var m = /[#&]__wt=([a-z0-9]{8,64})/i.exec(location.hash || '');
@@ -57,7 +58,7 @@
         if (ok) {
           // 同步预取设置（小文件），让首屏主题/字体在启动阶段就能同步读取
           try {
-            var env = JSON.parse(h.callSync('settings.load', '{}') || '{}');
+            var env = JSON.parse(h.callSync(window.__neoNativeTok || '', 'settings.load', '{}') || '{}');
             if (env && env.ok && typeof env.result === 'string' && env.result) window.__webneoNativeSettingsRaw = env.result;
           } catch (e) {}
         }
@@ -137,34 +138,64 @@
           <div class="brand-sub" id="topProjectName">未打开项目</div>
         </div>
       </div>
+      <button type="button" class="vs-command-center" id="vsCommandCenter" aria-label="搜索项目与命令" title="命令面板（Ctrl+K）">
+        <span class="vs-search-ic" id="vsSearchIc" aria-hidden="true"></span>
+        <span class="vs-search-text">搜索项目与命令</span>
+        <kbd>Ctrl K</kbd>
+      </button>
       <span class="flex-spacer"></span>
       <div class="top-actions">
+        <button class="icon-btn" id="btnTerminal" aria-label="终端" title="终端"></button>
         <button class="icon-btn" id="btnPalette" aria-label="命令面板" title="命令面板"></button>
         <button class="icon-btn" id="btnPackage" aria-label="打包成 WebApp" title="打包成 WebApp"></button>
         <button class="icon-btn" id="btnSettings" aria-label="设置" title="设置"></button>
       </div>
     </header>
 
+    <!-- Desktop activity bar (VS Code-style shell) -->
+    <nav class="vs-activity" id="vsActivity" aria-label="主导航">
+      <div class="vs-activity-top">
+        <button type="button" class="vs-act" data-view="projects" aria-label="项目" title="项目"></button>
+        <button type="button" class="vs-act" data-view="code" aria-label="代码" title="代码"></button>
+        <button type="button" class="vs-act" data-view="preview" aria-label="预览" title="预览"></button>
+        <button type="button" class="vs-act" data-view="visual" aria-label="可视化编辑" title="可视化编辑"></button>
+        <button type="button" class="vs-act" data-view="plugins" aria-label="插件" title="插件"></button>
+      </div>
+      <div class="vs-activity-spacer"></div>
+      <div class="vs-activity-bottom">
+        <button type="button" class="vs-act" id="vsActAI" aria-label="Neo Assistant" title="Neo Assistant"></button>
+        <button type="button" class="vs-act" id="vsActTerminal" aria-label="终端" title="终端"></button>
+        <button type="button" class="vs-act" id="vsActSettings" aria-label="设置" title="设置"></button>
+      </div>
+    </nav>
+
     <!-- Mobile toolbar (v1.2 IDE-style mobile UI) -->
     <header class="mbar" id="mBar" aria-label="工具栏">
       <div class="mbar-group" data-for="projects">
         <button class="mbtn" id="mMenu" aria-label="菜单" title="菜单"></button>
-        <button class="mbtn" id="mSearch" aria-label="搜索项目" title="搜索项目"></button>
-        <button class="mbtn" id="mSort" aria-label="排序" title="排序"></button>
-        <button class="mbtn" id="mSettings" aria-label="设置" title="设置"></button>
+        <div class="mbar-tail">
+          <button class="mbtn" id="mSearch" aria-label="搜索项目" title="搜索项目"></button>
+          <button class="mbtn" id="mSort" aria-label="排序" title="排序"></button>
+          <button class="mbtn" id="mTerminal" aria-label="终端" title="终端"></button>
+          <button class="mbtn" id="mSettings" aria-label="设置" title="设置"></button>
+        </div>
       </div>
       <div class="mbar-group" data-for="code" hidden>
         <button class="mbtn" id="mDrawerBtn" aria-label="文件树" title="文件树"></button>
-        <button class="mbtn" id="mUndo" aria-label="撤销" title="撤销"></button>
-        <button class="mbtn" id="mRedo" aria-label="重做" title="重做"></button>
-        <button class="mbtn mbtn-run" id="mRun" aria-label="运行预览" title="运行预览"></button>
-        <button class="mbtn" id="mSave" aria-label="保存" title="保存"></button>
-        <button class="mbtn" id="mMore" aria-label="更多" title="更多"></button>
+        <div class="mbar-tail">
+          <button class="mbtn" id="mUndo" aria-label="撤销" title="撤销"></button>
+          <button class="mbtn" id="mRedo" aria-label="重做" title="重做"></button>
+          <button class="mbtn mbtn-run" id="mRun" aria-label="运行预览" title="运行预览"></button>
+          <button class="mbtn" id="mCodeTerminal" aria-label="终端" title="终端"></button>
+          <button class="mbtn" id="mSave" aria-label="保存" title="保存"></button>
+          <button class="mbtn" id="mMore" aria-label="更多" title="更多"></button>
+        </div>
       </div>
       <div class="mbar-group with-title" data-for="preview" hidden>
         <button class="mbtn" id="mBackPreview" aria-label="返回代码" title="返回代码"></button>
         <span class="mbar-title">预览</span>
         <span class="flex-spacer"></span>
+        <button class="mbtn" id="mPrevRefresh" aria-label="刷新预览" title="刷新预览"></button>
         <button class="mbtn" id="mPrevMenu" data-console-badge-host aria-label="预览菜单" title="预览菜单"></button>
       </div>
       <div class="mbar-group with-title" data-for="visual" hidden>
@@ -179,7 +210,7 @@
         <button class="mbtn" id="mBackPlugins" aria-label="返回项目" title="返回项目"></button>
         <span class="mbar-title">插件</span>
         <span class="flex-spacer"></span>
-        <button class="mbtn" id="mPluginDocs" aria-label="开发文档" title="开发文档"></button>
+        <button class="mbtn" id="mPluginDocs" aria-label="开发手册" title="开发手册"></button>
         <button class="mbtn" id="mPluginNew" aria-label="编写插件" title="编写插件"></button>
       </div>
     </header>
@@ -256,13 +287,10 @@
             </div>
             <div class="split-frame-wrap">
               <iframe id="splitFrame" title="分屏实时预览" sandbox="allow-scripts allow-modals allow-forms allow-popups allow-downloads"></iframe>
-              <div class="php-loading-page is-compact" id="splitPhpLoading" hidden aria-live="polite">
-                <div class="php-loading-inner">
-                  <div class="php-loading-badge"></div>
-                  <div class="php-loading-title">正在加载 PHP 页面</div>
-                  <div class="php-loading-file">index.php</div>
-                  <div class="php-loading-sub">正在初始化 PHP 8.4 运行时…</div>
-                  <div class="md3-linear-progress" aria-hidden="true"><span></span></div>
+              <div class="preview-loading-page is-compact" id="splitPreviewLoading" hidden aria-live="polite">
+                <div class="preview-loading-inner">
+                  <span class="md3-spinner" aria-hidden="true"></span>
+                  <span class="preview-loading-text">加载中</span>
                 </div>
               </div>
             </div>
@@ -275,7 +303,9 @@
           <span class="flex-spacer"></span>
           <span id="stSaved">已保存</span>
         </div>
+        <div class="symbol-toolbar" id="symbolToolbar" hidden aria-label="编辑工具栏"></div>
         <div class="quick-keys" id="quickKeys" aria-label="快捷输入">
+          <button type="button" class="quick-tool-toggle" id="quickToolToggle" aria-label="打开编辑工具栏" title="编辑工具栏" aria-expanded="false"></button>
           <button type="button" data-k="Tab">Tab</button>
           <button type="button" data-k="{">{</button>
           <button type="button" data-k="}">}</button>
@@ -311,20 +341,17 @@
         <div class="preview-toolbar preview-desktop-bar">
           <span class="preview-heading">预览</span>
           <span class="flex-spacer"></span>
+          <button class="icon-btn" id="btnPreviewRefresh" aria-label="刷新预览" title="刷新预览"></button>
           <button class="icon-btn preview-menu-btn" id="btnPreviewMenu" data-console-badge-host aria-label="预览菜单" title="预览菜单"></button>
         </div>
         <div class="preview-stage" id="previewStage">
           <iframe id="previewFrame" title="网页实时预览" sandbox="allow-scripts allow-modals allow-forms allow-popups allow-downloads"></iframe>
-          <div class="php-loading-page" id="phpLoading" hidden aria-live="polite">
-            <div class="php-loading-inner">
-              <div class="php-loading-badge"></div>
-              <div class="php-loading-title">正在加载 PHP 页面</div>
-              <div class="php-loading-file" id="phpLoadingFile">index.php</div>
-              <div class="php-loading-sub" id="phpLoadingHint">正在初始化 PHP 8.4 运行时，首次加载会稍慢一些…</div>
-              <div class="md3-linear-progress" aria-hidden="true"><span></span></div>
+          <div class="preview-loading-page" id="previewLoading" hidden aria-live="polite">
+            <div class="preview-loading-inner">
+              <span class="md3-spinner" aria-hidden="true"></span>
+              <span class="preview-loading-text">加载中</span>
             </div>
           </div>
-          <div class="stage-size" id="stageSize"></div>
         </div>
         <div class="console-panel" id="consolePanel">
           <div class="console-head">
@@ -404,14 +431,13 @@
       </section>
 
       <!-- ============ 插件 ============ -->
-      <section id="view-plugins" class="view" data-view="plugins">
-        <div class="scroll-area">
-          <div class="page-hero">
-            <div class="page-hero-text">
-              <h1 class="page-title">插件</h1>
-              <p class="page-sub">用 JavaScript 扩展 WebNeo —— 命令、工具栏、预览注入、项目钩子与 AI 工具</p>
-            </div>
-            <div class="page-hero-actions">
+      <section id="view-plugins" class="view neo-soft-view" data-view="plugins">
+        <div class="scroll-area plugins-scroll">
+          <div class="neo-page-head">
+            <button class="about-back plugins-page-back" id="pluginsBack" aria-label="返回" title="返回"></button>
+            <h1 class="about-h1 tools-h1">插件管理</h1>
+            <p class="tools-sub">用 JavaScript 扩展 WebNeo —— 命令、工具栏、预览注入、项目钩子与 AI 工具</p>
+            <div class="plugins-head-actions">
               <button class="btn btn-tonal" id="btnPluginDocs"></button>
               <button class="btn btn-filled" id="btnPluginNew"></button>
             </div>
@@ -438,7 +464,7 @@
     <button class="m-fab" id="mFabNew" aria-label="新建项目" title="新建项目"></button>
 
     <!-- AI FAB -->
-    <button class="fab-ai" id="fabAI" aria-label="打开 AI 助手" title="AI 助手"></button>
+    <button class="fab-ai" id="fabAI" aria-label="打开 Neo Assistant" title="Neo Assistant"></button>
 
     <!-- Bottom navigation (MD3) -->
     <div class="nav-wrap">
@@ -450,6 +476,20 @@
         <md-navigation-tab data-view="plugins" label="插件"></md-navigation-tab>
       </md-navigation-bar>
     </div>
+
+    <!-- Desktop status bar (VS Code-style shell) -->
+    <footer class="vs-statusbar" id="vsStatusBar" aria-label="状态栏">
+      <div class="vs-status-left">
+        <span class="vs-status-item vs-status-brand">WebNeo</span>
+        <span class="vs-status-item" id="vsStatusProject">未打开项目</span>
+      </div>
+      <span class="flex-spacer"></span>
+      <div class="vs-status-right">
+        <span class="vs-status-item" id="vsStatusSaved">已保存</span>
+        <span class="vs-status-item" id="vsStatusCursor">行 1, 列 1</span>
+        <span class="vs-status-item" id="vsStatusLang">HTML</span>
+      </div>
+    </footer>
 
     <!-- Home side drawer: global entries (v1.4) -->
     <div class="m-drawer-layer home-layer" id="mHomeLayer" aria-hidden="true">
@@ -484,15 +524,11 @@
     </div>
 
     <!-- Settings page: standalone 设置 界面 -->
-    <section class="settings-page" id="settingsPage" aria-hidden="true" aria-label="设置">
-      <header class="settings-head">
+    <section class="settings-page neo-soft-page" id="settingsPage" aria-hidden="true" aria-label="设置">
+      <div class="about-scroll settings-scroll" id="settingsScroll">
         <button class="about-back settings-back" id="settingsBack" aria-label="返回" title="返回"></button>
-        <div class="settings-head-text">
-          <h1 class="settings-h1">设置</h1>
-          <p class="settings-sub">外观、编辑器、预览、AI 服务与数据</p>
-        </div>
-      </header>
-      <div class="settings-scroll" id="settingsScroll">
+        <h1 class="about-h1 tools-h1 settings-h1" id="settingsTitle">设置</h1>
+        <p class="tools-sub settings-sub" id="settingsSub">外观、编辑器、预览、AI 服务与数据</p>
         <div class="settings-inner" id="settingsInner"></div>
       </div>
     </section>
@@ -505,13 +541,13 @@
         <div class="about-hero">
           <img class="about-avatar" src="icons/icon-192.png" alt="WebNeo" draggable="false">
           <div class="about-app">WebNeo</div>
-          <div class="about-version" id="aboutVersion">版本 Beta 3.1</div>
+          <div class="about-version" id="aboutVersion">版本 Beta 4</div>
         </div>
         <div class="about-note">
           <span class="about-note-ic" id="aboutNoteIc"></span>
           <div>
             <p>WebNeo 作为一个个人项目，我大胆地把 <b>100% 的开发全部交给了 AI</b>；但不要关心——它很好用！</p>
-            <p><b>这是WebNeo Beta 3的紧急修复版本</b>；如果有想法或者问题反馈，欢迎到 QQ 群讨论！</p>
+            <p>这是 WebNeo 的<b>第四个公测版本</b>；如果有想法或者问题反馈，欢迎到 QQ 群讨论！</p>
           </div>
         </div>
         <div class="about-list">
@@ -547,7 +583,7 @@
             <span class="about-row-trail" id="aboutBiliTrail"></span>
           </a>
         </div>
-        <div class="about-foot">WebNeo · 移动端网页开发 WebApp<br>本地 Monaco Editor · Material Design 3 · 浏览器内 APK 编译</div>
+        <div class="about-foot">WebNeo · 移动端网页开发 WebApp</div>
       </div>
     </section>
 
@@ -558,17 +594,91 @@
         <h1 class="about-h1 credits-h1">感谢项目及相关资源</h1>
         <p class="credits-sub">感谢以下开源项目、图标与设计资源，让 WebNeo 能够在本地离线完成这么多事情。</p>
         <div class="credits-body" id="creditsBody"></div>
-        <div class="about-foot">版权归各项目作者所有 · 按各自许可协议使用<br>点击许可证名称可在浏览器中查看协议原文</div>
+        <div class="about-foot">版权归各项目作者所有 · 按各自许可协议使用<br>点击许可证名称可在 WebNeo 中查看协议原文</div>
+      </div>
+    </section>
+
+    <!-- Toolcall tools page -->
+    <section class="about-page tools-page" id="toolsPage" aria-hidden="true" aria-label="Toolcall 工具">
+      <div class="about-scroll tools-scroll">
+        <button class="about-back" id="toolsBack" aria-label="返回" title="返回"></button>
+        <h1 class="about-h1 tools-h1">Toolcall 工具</h1>
+        <p class="tools-sub">控制 Neo Assistant 在 Agent 模式下可以调用哪些工具。关闭后的工具不会出现在模型工具清单中（Harness 节俭档下也不会进入 qz_tool 枚举），即使模型请求调用也会被拒绝。</p>
+        <div class="tools-body" id="toolsBody"></div>
+        <div class="about-foot">更改会立即保存 · 项目内对话只能操作当前项目<br>首页全局对话可以调用项目工具管理任意项目</div>
+      </div>
+    </section>
+
+    <!-- Model providers page: standalone list + provider detail -->
+    <section class="about-page providers-page" id="providersPage" aria-hidden="true" aria-label="模型提供商">
+      <div class="about-scroll providers-scroll" id="providersScroll">
+        <button class="about-back providers-back" id="providersBack" aria-label="返回" title="返回"></button>
+        <h1 class="about-h1 tools-h1 providers-h1" id="providersTitle">模型提供商</h1>
+        <div class="providers-body" id="providersBody"></div>
+      </div>
+      <button type="button" class="providers-fab" id="providersAdd" aria-label="添加提供商" title="添加提供商"></button>
+    </section>
+
+    <!-- Plugin development manual: standalone page -->
+    <section class="about-page plugin-docs-page" id="pluginDocsPage" aria-hidden="true" aria-label="插件开发手册">
+      <div class="about-scroll tools-scroll plugin-docs-scroll" id="pluginDocsScroll">
+        <button class="about-back" id="pluginDocsBack" aria-label="返回" title="返回"></button>
+        <h1 class="about-h1 tools-h1">插件开发手册</h1>
+        <p class="tools-sub">几行 JavaScript，就能给 WebNeo 加上新能力</p>
+        <div class="plugin-docs-body" id="pluginDocsBody"></div>
+        <div class="about-foot">插件运行于独立沙箱 iframe · 能力按 permissions 鉴权<br>安装前仅静态解析元信息，不会执行插件代码</div>
+      </div>
+    </section>
+
+    <!-- Terminal page: standalone Termux-style dark shell with multi-session tabs -->
+    <section class="about-page terminal-page" id="terminalPage" aria-hidden="true" aria-label="终端">
+      <div class="terminal-shell">
+        <header class="terminal-head">
+          <button class="about-back terminal-back" id="terminalBack" aria-label="返回" title="返回"></button>
+          <div class="terminal-head-text">
+            <div class="terminal-title-row">
+              <h1 class="terminal-title">终端</h1>
+              <span class="term-status" id="termStatus" aria-hidden="true"></span>
+            </div>
+            <div class="terminal-head-meta">
+              <span class="term-stage-title" id="termStageTitle">暂无会话</span>
+              <span class="term-cwd" id="termCwd"></span>
+            </div>
+          </div>
+          <div class="terminal-head-actions">
+            <button class="term-tool-btn" id="termPortBtn" type="button" aria-label="转发端口" title="转发端口"></button>
+            <button class="term-tool-btn" id="termKeepBtn" type="button" aria-label="后台保活" title="后台保活"></button>
+            <button class="term-tool-btn" id="termClearBtn" type="button" aria-label="清屏" title="清屏"></button>
+            <button class="term-tool-btn danger" id="termCloseSessionBtn" type="button" aria-label="关闭当前会话" title="关闭当前会话"></button>
+          </div>
+        </header>
+        <div class="term-tabs" id="termTabs" role="tablist" aria-label="终端会话"></div>
+        <div class="term-fwd" id="termFwd" aria-label="端口转发"></div>
+        <section class="term-stage" aria-label="终端输出">
+          <pre class="term-out" id="termOut" tabindex="0" aria-live="polite"></pre>
+        </section>
+        <div class="term-keys" aria-label="常用按键">
+          <button class="term-key" type="button" data-key="\u0003">Ctrl+C</button>
+          <button class="term-key" type="button" data-key="&#9;">Tab</button>
+          <button class="term-key" type="button" data-key="\u001b[A">↑</button>
+          <button class="term-key" type="button" data-key="\u001b[B">↓</button>
+          <button class="term-key" type="button" data-key="\u001b[D">←</button>
+          <button class="term-key" type="button" data-key="\u001b[C">→</button>
+        </div>
+        <form class="term-input-row" id="termForm">
+          <span class="term-input-prompt" aria-hidden="true">$</span>
+          <input id="termInput" type="text" maxlength="65536" placeholder="输入命令，回车执行（如 ls、cd ..）" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="send" aria-label="终端命令">
+          <button class="term-send" id="termSendBtn" type="submit">发送</button>
+        </form>
       </div>
     </section>
 
     <!-- Create project (v1.4): 工程类型 / 工程模板 / 工程名称 / 软件名称 / 软件包名 -->
-    <section class="create-page" id="createPage" aria-hidden="true" aria-label="创建工程">
-      <header class="create-head">
-        <button class="mbtn" id="cpClose" aria-label="返回" title="返回"></button>
-        <span class="create-head-title">创建工程</span>
-      </header>
-      <div class="create-scroll">
+    <section class="create-page neo-soft-page" id="createPage" aria-hidden="true" aria-label="创建工程">
+      <div class="about-scroll create-scroll">
+        <button class="about-back create-back" id="cpClose" aria-label="返回" title="返回"></button>
+        <h1 class="about-h1 tools-h1">创建工程</h1>
+        <p class="tools-sub create-sub">选择工程类型、模板与图标，快速创建你的 WebNeo 项目</p>
         <div class="create-hero">
           <div class="create-cube" id="createCube"></div>
         </div>
@@ -580,6 +690,21 @@
             <span class="create-caret" id="cpTypeCaret"></span>
           </button>
         </div>
+        <div class="create-field create-icon-field" id="cpIconField" hidden>
+          <span class="create-label">应用图标</span>
+          <div class="create-icon-pick">
+            <img class="create-icon-prev" id="cpIconPrev" alt="应用图标" draggable="false">
+            <div class="create-icon-meta">
+              <b id="cpIconName">WebNeo 默认图标</b>
+              <span>图标会保存到工程 <code class="inline-code">icons/</code> 文件夹</span>
+            </div>
+            <div class="create-icon-actions">
+              <button type="button" class="create-icon-btn" id="cpIconBtn">选择图标</button>
+              <button type="button" class="create-icon-reset" id="cpIconReset" hidden>恢复默认</button>
+            </div>
+          </div>
+          <input type="file" id="cpIconFile" accept="image/png,image/jpeg,image/webp,image/gif,image/apng,image/svg+xml,image/*" hidden>
+        </div>
         <div class="create-field">
           <span class="create-label">工程模板</span>
           <div class="create-tpl-row">
@@ -589,9 +714,9 @@
         </div>
         <label class="create-field">
           <span class="create-label">工程名称</span>
-          <input class="create-input" id="cpName" maxlength="40" placeholder="例如：我的应用" autocomplete="off">
+          <input class="create-input" id="cpName" maxlength="40" placeholder="例如：我的网页" autocomplete="off">
         </label>
-        <label class="create-field">
+        <label class="create-field" id="cpAppNameField">
           <span class="create-label">软件名称</span>
           <input class="create-input" id="cpAppName" maxlength="40" placeholder="桌面上显示的应用名" autocomplete="off">
         </label>
@@ -621,6 +746,7 @@
     <div class="m-drawer-layer" id="mDrawerLayer" aria-hidden="true">
       <div class="m-drawer-scrim" id="mDrawerScrim"></div>
       <aside class="m-drawer" id="mDrawer" aria-label="项目文件">
+        <div class="vs-side-title"><span>资源管理器</span><span class="vs-side-project" id="vsSideProject"></span></div>
         <div class="m-drawer-bar">
           <button class="mbtn" id="mdLocate" aria-label="定位当前文件" title="定位当前文件"></button>
           <button class="mbtn" id="mdCollapse" aria-label="折叠全部" title="折叠全部"></button>
@@ -637,25 +763,68 @@
 
     <!-- AI assistant sheet -->
     <div class="ai-backdrop" id="aiBackdrop"></div>
-    <section class="ai-sheet" id="aiSheet" aria-hidden="true" aria-label="AI 助手">
-      <header class="ai-head">
-        <div class="ai-avatar" id="aiAvatar"></div>
-        <div class="ai-head-text">
-          <div class="ai-title">Neo AI</div>
-          <div class="ai-sub" id="aiModelLabel">未配置模型</div>
+    <section class="ai-sheet" id="aiSheet" aria-hidden="true" aria-label="Neo Assistant">
+      <div class="ai-conv-scrim" id="aiConvScrim"></div>
+      <aside class="ai-conv-drawer" id="aiConvDrawer" aria-hidden="true" aria-label="Neo Assistant 对话列表">
+        <div class="ai-conv-head">
+          <div class="ai-conv-head-text">
+            <div class="ai-conv-title">Neo Assistant</div>
+            <div class="ai-conv-scope" id="aiConvScope">首页 · 全局对话（不绑定项目）</div>
+          </div>
+          <button class="icon-btn" id="aiConvNew" aria-label="新建对话" title="新建对话"></button>
         </div>
-        <span class="flex-spacer"></span>
-        <button class="agent-chip" id="aiAgentToggle" title="Agent 模式：允许 AI 自动读写项目文件">Agent 模式</button>
-        <button class="icon-btn" id="aiSettingsBtn" aria-label="AI 设置" title="AI 设置"></button>
-        <button class="icon-btn" id="aiCloseBtn" aria-label="关闭 AI 助手" title="关闭"></button>
+        <div class="ai-conv-list" id="aiConvList"></div>
+        <div class="ai-conv-foot">
+          <div class="ai-conv-agent-row">
+            <div>
+              <div class="ai-conv-agent-title">Agent 模式</div>
+              <div class="ai-conv-agent-desc">允许 Neo Assistant 调用已启用的工具管理项目</div>
+            </div>
+            <md-switch id="aiDrawerAgent"></md-switch>
+          </div>
+          <div class="ai-conv-hint" id="aiConvHint">不同项目的对话会分开保存</div>
+        </div>
+      </aside>
+      <header class="ai-head">
+        <button class="icon-btn" id="aiMenuBtn" aria-label="打开对话列表" title="对话列表"></button>
+        <div class="ai-head-main">
+          <button class="ai-model-switch" id="aiModelSwitch" aria-haspopup="menu" aria-expanded="false" title="选择模型">
+            <span class="ai-model-label" id="aiModelLabel">未配置模型</span>
+            <span class="ai-model-chev" id="aiModelChev"></span>
+          </button>
+          <div class="ai-sub" id="aiUsageLabel">Neo Assistant</div>
+        </div>
+        <button class="icon-btn" id="aiSettingsBtn" aria-label="Neo Assistant 设置" title="模型与工具设置"></button>
+        <button class="icon-btn" id="aiCloseBtn" aria-label="关闭 Neo Assistant" title="关闭"></button>
       </header>
+      <div class="ai-model-menu" id="aiModelMenu" role="menu" hidden></div>
       <div class="ai-messages" id="aiMessages"></div>
-      <div class="ai-quick" id="aiQuick"></div>
-      <div class="ai-input-row">
-        <textarea id="aiInput" rows="1" placeholder="描述你想要的网页，或让 AI 读写任意项目…" enterkeyhint="send"></textarea>
-        <button class="icon-btn ai-send" id="aiSend" aria-label="发送" title="发送"></button>
+      <div class="ai-quick-entry" id="aiQuickEntry"></div>
+      <div class="ai-composer" id="aiComposer">
+        <div class="ai-attachments" id="aiAttachments" hidden></div>
+        <textarea id="aiInput" rows="1" placeholder="描述你想要的网页" enterkeyhint="send"></textarea>
+        <div class="ai-composer-bar">
+          <button type="button" class="ai-compose-pill" id="aiAttachBtn" aria-label="上传文件"><span id="aiAttachIcon"></span><span>上传文件</span></button>
+          <button type="button" class="ai-compose-pill ai-thinking-pill" id="aiThinkingBtn" aria-pressed="false" hidden><span id="aiThinkingIcon"></span><span>深度思考</span></button>
+          <button type="button" class="ai-compose-pill ai-thinking-pill ai-effort-pill" id="aiEffortBtn" hidden title="选择推理强度"><span class="ai-effort-label">推理 · 中</span><span class="ai-effort-chev">▾</span></button>
+          <span class="ai-compose-spacer"></span>
+          <button class="icon-btn ai-send" id="aiSend" aria-label="发送" title="发送"></button>
+        </div>
+        <input type="file" id="aiFileInput" multiple hidden accept=".txt,.md,.markdown,.json,.jsonc,.js,.mjs,.cjs,.jsx,.ts,.tsx,.html,.htm,.css,.scss,.less,.vue,.svelte,.xml,.svg,.yaml,.yml,.toml,.ini,.conf,.env,.csv,.log,.py,.java,.kt,.c,.h,.cpp,.hpp,.cs,.go,.rs,.rb,.php,.sh,.bat,.cmd,.ps1,.sql,.graphql,.gql,.gitignore">
       </div>
-      <div class="ai-footnote">AI 生成的内容可能需要核实 · API Key 仅保存在本机浏览器</div>
+      <div class="ai-footnote" id="aiFootnote">AI生成信息需核实</div>
+      <div class="ai-tools-scrim" id="aiToolsScrim"></div>
+      <div class="ai-tools-sheet" id="aiToolsSheet" aria-hidden="true" role="dialog" aria-label="Token 与安全限制">
+        <div class="ai-tools-sheet-handle"></div>
+        <div class="ai-tools-sheet-head">
+          <div class="ai-tools-sheet-heading">
+            <div class="ai-tools-sheet-title" id="aiToolsSheetTitle">Token 消耗记录</div>
+            <div class="ai-tools-sheet-sub" id="aiToolsSheetSub">查看 Token 用量并控制上下文压缩</div>
+          </div>
+          <button type="button" class="icon-btn ai-tools-sheet-close" id="aiToolsSheetClose" aria-label="关闭" title="关闭"></button>
+        </div>
+        <div class="ai-tools-sheet-body" id="aiToolsSheetBody"></div>
+      </div>
     </section>
 
     <!-- Image viewer (binary png / jpg / webp …) -->
@@ -676,6 +845,6 @@
     <div id="sheetLayer"></div>
   </div>
 
-  <script type="module" src="js/app.js?v=13"></script>
+  <script type="module" src="js/app.js?v=65"></script>
 </body>
 </html>

@@ -5,14 +5,15 @@ import io.sinus.webneo.util.Json;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Interactive terminal sessions for the native shell. Android has no public PTY API, so a
@@ -23,6 +24,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class TerminalManager {
     private static final int MAX_SESSIONS = 8;
+    private static final int MAX_WRITE_BYTES = 64 * 1024;
+    private static final int MAX_EVENT_BYTES = 64 * 1024;
+    private static final String DEFAULT_SHELL = "/system/bin/sh";
 
     public interface Listener {
         void onTermData(String id, String data);
@@ -31,7 +35,6 @@ public final class TerminalManager {
 
     private final File defaultCwd;
     private final Map<String, Session> sessions = new ConcurrentHashMap<String, Session>();
-    private final AtomicInteger seq = new AtomicInteger(1);
     private volatile Listener listener;
 
     private static final class Session {
@@ -54,28 +57,33 @@ public final class TerminalManager {
     public synchronized JSONObject create(JSONObject p) {
         if (sessions.size() >= MAX_SESSIONS) throw Json.error("ELIMIT", "终端会话数量已达上限（" + MAX_SESSIONS + "）");
         final Session s = new Session();
-        s.id = "term_" + seq.getAndIncrement();
-        String rel = io.sinus.webneo.fs.PathGuard.cleanRelative(Json.str(p, "cwd", ""));
-        File cwd = (rel == null || rel.isEmpty()) ? defaultCwd : new File(defaultCwd, rel);
-        if (!cwd.isDirectory()) cwd = defaultCwd;
+        s.id = newSessionId();
+        File cwd = resolveCwd(Json.str(p, "cwd", ""));
         s.cwd = cwd.getAbsolutePath();
         s.cols = clamp(Json.integer(p, "cols", 80), 20, 300);
         s.rows = clamp(Json.integer(p, "rows", 24), 5, 120);
         s.startedAt = System.currentTimeMillis();
 
-        String shell = Json.str(p, "shell", "/system/bin/sh");
-        if (!shell.startsWith("/system/bin/") && !shell.startsWith("/system/xbin/")) shell = "/system/bin/sh";
+        // Never accept a caller-supplied executable: /system/bin/../... could point anywhere.
+        // The terminal only ever runs the platform shell.
+        String shell = DEFAULT_SHELL;
+        if (!new File(shell).canExecute() && new File("/system/xbin/sh").canExecute()) {
+            shell = "/system/xbin/sh";
+        }
         ProcessBuilder pb = new ProcessBuilder(shell, "-i");
         pb.directory(cwd);
         pb.redirectErrorStream(true);
         Map<String, String> env = pb.environment();
         env.put("TERM", "dumb");
         env.put("HOME", defaultCwd.getAbsolutePath());
+        env.put("TMPDIR", defaultCwd.getAbsolutePath());
         env.put("PS1", "webneo:\\W$ ");
         env.put("COLUMNS", String.valueOf(s.cols));
         env.put("LINES", String.valueOf(s.rows));
         String path = env.get("PATH");
-        env.put("PATH", (path == null || path.isEmpty() ? "/system/bin:/system/xbin" : path) + ":" + defaultCwd.getAbsolutePath());
+        // Never prepend/append the workspace to PATH: a project file named `ls` / `sh`
+        // must not hijack commands typed in the terminal.
+        env.put("PATH", (path == null || path.isEmpty()) ? "/system/bin:/system/xbin" : path);
         try {
             s.proc = pb.start();
             s.stdin = s.proc.getOutputStream();
@@ -88,13 +96,40 @@ public final class TerminalManager {
         Thread reader = new Thread(new Runnable() {
             @Override public void run() {
                 byte[] buf = new byte[4096];
+                ByteArrayOutputStream pending = new ByteArrayOutputStream();
+                long lastEmit = 0L;
                 try {
                     int n;
                     while ((n = out.read(buf)) > 0) {
-                        String data = new String(buf, 0, n, StandardCharsets.UTF_8);
+                        pending.write(buf, 0, n);
+                        long now = System.currentTimeMillis();
+                        int avail = out.available();
+                        // Coalesce bursts (e.g. `yes` / build logs): bounded events, backpressure
+                        // through the pipe instead of flooding the WebView with callbacks.
+                        if (pending.size() >= 16 * 1024
+                                || (pending.size() > 0 && avail == 0)
+                                || (pending.size() > 0 && now - lastEmit >= 50L)) {
+                            byte[] chunk = pending.toByteArray();
+                            pending.reset();
+                            if (chunk.length > MAX_EVENT_BYTES) {
+                                byte[] tail = new byte[MAX_EVENT_BYTES];
+                                System.arraycopy(chunk, chunk.length - MAX_EVENT_BYTES, tail, 0, MAX_EVENT_BYTES);
+                                chunk = tail;
+                            }
+                            final Listener l = listener;
+                            if (l != null) {
+                                try { l.onTermData(s.id, new String(chunk, StandardCharsets.UTF_8)); } catch (Exception ignored) { }
+                            }
+                            lastEmit = now;
+                            if (avail > 0) {
+                                try { Thread.sleep(12L); } catch (InterruptedException ie) { break; }
+                            }
+                        }
+                    }
+                    if (pending.size() > 0) {
                         final Listener l = listener;
                         if (l != null) {
-                            try { l.onTermData(s.id, data); } catch (Exception ignored) { }
+                            try { l.onTermData(s.id, new String(pending.toByteArray(), StandardCharsets.UTF_8)); } catch (Exception ignored) { }
                         }
                     }
                 } catch (IOException ignored) {
@@ -138,17 +173,19 @@ public final class TerminalManager {
     public JSONObject write(JSONObject p) {
         Session s = need(Json.str(p, "id", ""));
         String data = Json.str(p, "data", "");
-        if (data.length() > 64 * 1024) throw Json.error("ETOOBIG", "单次写入过长");
+        byte[] bytes = data.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_WRITE_BYTES) throw Json.error("ETOOBIG", "单次写入过长");
+        if (!s.alive || s.stdin == null) throw Json.error("EIO", "终端已关闭");
         try {
             synchronized (s) {
-                s.stdin.write(data.getBytes(StandardCharsets.UTF_8));
+                s.stdin.write(bytes);
                 s.stdin.flush();
             }
         } catch (IOException e) {
             throw Json.error("EIO", "终端已关闭");
         }
         JSONObject o = new JSONObject();
-        try { o.put("id", s.id); o.put("bytes", data.getBytes(StandardCharsets.UTF_8).length); } catch (Exception ignored) { }
+        try { o.put("id", s.id); o.put("bytes", bytes.length); } catch (Exception ignored) { }
         return o;
     }
 
@@ -163,10 +200,8 @@ public final class TerminalManager {
 
     public JSONObject kill(JSONObject p) {
         Session s = need(Json.str(p, "id", ""));
-        try { if (s.proc != null) s.proc.destroy(); } catch (Exception ignored) { }
-        try { s.stdin.close(); } catch (Exception ignored) { }
-        s.alive = false;
-        sessions.remove(s.id);
+        destroy(s);
+        sessions.remove(s.id, s);
         JSONObject o = new JSONObject();
         try { o.put("id", s.id); o.put("killed", true); } catch (Exception ignored) { }
         return o;
@@ -191,17 +226,41 @@ public final class TerminalManager {
     }
 
     public void killAll() {
-        for (Session s : sessions.values()) {
-            try { if (s.proc != null) s.proc.destroy(); } catch (Exception ignored) { }
-            try { s.stdin.close(); } catch (Exception ignored) { }
-        }
+        for (Session s : sessions.values()) destroy(s);
         sessions.clear();
+    }
+
+    private static void destroy(Session s) {
+        s.alive = false;
+        try { if (s.stdin != null) s.stdin.close(); } catch (Exception ignored) { }
+        try {
+            if (s.proc != null) {
+                if (android.os.Build.VERSION.SDK_INT >= 26) s.proc.destroyForcibly();
+                else s.proc.destroy();
+            }
+        } catch (Exception ignored) { }
     }
 
     private Session need(String id) {
         Session s = sessions.get(id);
         if (s == null) throw Json.error("ENOENT", "终端会话不存在：" + id);
         return s;
+    }
+
+    private String newSessionId() {
+        while (true) {
+            String id = "term_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+            if (!sessions.containsKey(id)) return id;
+        }
+    }
+
+    /** cwd must resolve canonically inside the workspace root (symlinks included). */
+    private File resolveCwd(String raw) {
+        try {
+            File f = io.sinus.webneo.fs.PathGuard.resolve(defaultCwd, raw == null ? "" : raw);
+            if (f.isDirectory()) return f;
+        } catch (Throwable ignored) { }
+        return defaultCwd;
     }
 
     private static int clamp(int v, int lo, int hi) {

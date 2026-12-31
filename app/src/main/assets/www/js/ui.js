@@ -54,18 +54,29 @@ export function fileIconName(path) {
 }
 
 export async function copyText(text) {
+  const value = String(text ?? '');
+  if (Host.native) {
+    try {
+      await Host.clipboard.write(value);
+      return true;
+    } catch { /* fall through to web clipboard */ }
+  }
   try {
-    await navigator.clipboard.writeText(text);
+    await navigator.clipboard.writeText(value);
     return true;
   } catch {
+    const prev = document.activeElement;
     try {
       const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+      ta.value = value;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0;pointer-events:none';
       document.body.appendChild(ta);
+      ta.focus({ preventScroll: true });
       ta.select();
       const ok = document.execCommand('copy');
       ta.remove();
+      try { prev?.focus?.({ preventScroll: true }); } catch { /* ignore */ }
       return ok;
     } catch { return false; }
   }
@@ -414,6 +425,57 @@ export function renderMarkdown(src, { codeActions = true } = {}) {
   html = html.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
   html = html.replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>');
   html = html.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  // Tables (GFM pipe tables). Must run before paragraphs/lists so rows are not collapsed into <br>.
+  {
+    const splitRow = (line) => {
+      let r = String(line || '').trim();
+      if (r.startsWith('|')) r = r.slice(1);
+      if (r.endsWith('|')) r = r.slice(0, -1);
+      // Keep literal pipes inside inline code (`a | b`) from splitting the cell.
+      r = r.replace(/(<code[^>]*>)([\s\S]*?)(<\/code>)/g, (m, a, b, c) => a + b.replace(/\|/g, '\u0001') + c);
+      return r.split('|').map((c) => c.replace(/\u0001/g, '|').trim());
+    };
+    const isSepRow = (line, cols) => {
+      const cells = splitRow(line);
+      if (!cells.length || cells.length !== cols) return null;
+      const aligns = [];
+      for (const c of cells) {
+        if (!/^:?-+:?$/.test(c)) return null;
+        aligns.push(c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : c.startsWith(':') ? 'left' : '');
+      }
+      return aligns;
+    };
+    const lines = html.split('\n');
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.includes('|') && i + 1 < lines.length && lines[i + 1].includes('-')) {
+        const head = splitRow(line);
+        const aligns = head.length ? isSepRow(lines[i + 1], head.length) : null;
+        if (aligns && head.some((c) => c)) {
+          const rows = [];
+          let j = i + 2;
+          while (j < lines.length && lines[j].trim() && lines[j].includes('|')) {
+            const cells = splitRow(lines[j]);
+            cells.length = head.length; // pad / truncate to header column count
+            rows.push(cells);
+            j++;
+          }
+          const cellAttr = (k) => (aligns[k] ? ` style="text-align:${aligns[k]}"` : '');
+          const tableHtml = `<div class="md-table-wrap"><table class="md-table"><thead><tr>${
+            head.map((c, k) => `<th${cellAttr(k)}>${c}</th>`).join('')
+          }</tr></thead><tbody>${
+            rows.map((r) => `<tr>${head.map((_, k) => `<td${cellAttr(k)}>${r[k] || ''}</td>`).join('')}</tr>`).join('')
+          }</tbody></table></div>`;
+          out.push('', tableHtml, '');
+          i = j - 1;
+          continue;
+        }
+      }
+      out.push(line);
+    }
+    html = out.join('\n');
+  }
   // Lists
   html = html.replace(/(?:^|\n)((?:[-*]\s+.+(?:\n|$))+)/g, (m, block) => {
     const items = block.trim().split('\n').map((l) => `<li>${l.replace(/^[-*]\s+/, '')}</li>`).join('');

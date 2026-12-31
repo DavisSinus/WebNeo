@@ -32,10 +32,13 @@ import io.sinus.webneo.shell.WebNeoShell;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * WebNeo — native Android host shell.
@@ -63,6 +66,7 @@ public class MainActivity extends Activity {
     private static final String ORIGIN_HOST = "webneo.local";
     private static final String START_URL = "https://webneo.local/index.html";
     private static final String PORT_PROXY_PREFIX = "/__port/";
+    private static final Pattern PORT_HOST_PATTERN = Pattern.compile("^p(\\d{1,5})\\.webneo\\.local$", Pattern.CASE_INSENSITIVE);
     private static final int REQ_FILE_CHOOSER = 4321;
     private static final int REQ_STORAGE = 4322;
 
@@ -179,13 +183,20 @@ public class MainActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if (uri != null && ORIGIN_HOST.equalsIgnoreCase(uri.getHost())) {
-                    String path = uri.getPath() == null ? "/" : uri.getPath();
-                    if (path.startsWith(PORT_PROXY_PREFIX)) {
-                        WebResourceResponse proxied = proxyPortRequest(uri, path, request);
+                if (uri == null || uri.getHost() == null) return null;
+                String host = uri.getHost();
+                int portHost = portFromPortHost(host);
+                if (portHost > 0) {
+                    WebResourceResponse proxied = proxyPortHost(portHost, uri, request);
+                    if (proxied != null) return proxied;
+                    return portNotForwarded();
+                }
+                if (ORIGIN_HOST.equalsIgnoreCase(host)) {
+                    String encodedPath = uri.getEncodedPath() == null ? "/" : uri.getEncodedPath();
+                    if (encodedPath.startsWith(PORT_PROXY_PREFIX)) {
+                        WebResourceResponse proxied = proxyPortRequest(uri, encodedPath, request);
                         if (proxied != null) return proxied;
-                        return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found",
-                                new HashMap<String, String>(), new ByteArrayInputStream("端口未转发".getBytes()));
+                        return portNotForwarded();
                     }
                     WebResourceResponse local = serveAsset(uri);
                     if (local != null) return local;
@@ -207,7 +218,7 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if (uri != null && ORIGIN_HOST.equalsIgnoreCase(uri.getHost())) return false;
+                if (uri != null && isInternalHost(uri.getHost())) return false;
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, uri));
                 } catch (Exception ignored) { /* no browser available */ }
@@ -295,9 +306,48 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Proxy https://webneo.local/__port/<localPort>/<rest> to the forwarded loopback port. */
-    private WebResourceResponse proxyPortRequest(Uri uri, String path, WebResourceRequest request) {
-        String rest = path.substring(PORT_PROXY_PREFIX.length());
+    /** Dedicated per-port virtual host, e.g. p41000.webneo.local (keeps root-relative URLs working). */
+    private static int portFromPortHost(String host) {
+        if (host == null) return -1;
+        Matcher m = PORT_HOST_PATTERN.matcher(host);
+        if (!m.matches()) return -1;
+        try {
+            int port = Integer.parseInt(m.group(1));
+            return (port >= 1 && port <= 65535) ? port : -1;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private static boolean isInternalHost(String host) {
+        return host != null && (ORIGIN_HOST.equalsIgnoreCase(host) || portFromPortHost(host) > 0);
+    }
+
+    private static WebResourceResponse portNotForwarded() {
+        Map<String, String> headers = new HashMap<String, String>();
+        headers.put("Content-Type", "text/html; charset=utf-8");
+        headers.put("Cache-Control", "no-store");
+        String html = "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                + "<style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:sans-serif;background:#faf9ff;color:#444}"
+                + "div{padding:24px;text-align:center}b{display:block;margin-bottom:8px;font-size:16px}</style></head>"
+                + "<body><div><b>端口未转发</b>请回到 WebNeo 预览菜单重新开启端口预览，或在终端里重新转发该端口。</div></body></html>";
+        return new WebResourceResponse("text/html", "utf-8", 404, "Not Found", headers,
+                new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    /** Proxy https://p<localPort>.webneo.local/<rest> to the forwarded loopback port. */
+    private WebResourceResponse proxyPortHost(int localPort, Uri uri, WebResourceRequest request) {
+        if (!shell.ports.hasForward(localPort)) return null;
+        String path = uri.getEncodedPath();
+        if (path == null || path.isEmpty()) path = "/";
+        String query = uri.getEncodedQuery();
+        String pathAndQuery = path + (query != null && !query.isEmpty() ? "?" + query : "");
+        return shell.ports.proxyHttp(localPort, request.getMethod(), pathAndQuery, request.getRequestHeaders());
+    }
+
+    /** Legacy compatibility: proxy https://webneo.local/__port/<localPort>/<rest> to the forwarded loopback port. */
+    private WebResourceResponse proxyPortRequest(Uri uri, String encodedPath, WebResourceRequest request) {
+        String rest = encodedPath.substring(PORT_PROXY_PREFIX.length());
         int slash = rest.indexOf('/');
         String portStr = slash >= 0 ? rest.substring(0, slash) : rest;
         String tail = slash >= 0 ? rest.substring(slash) : "/";
