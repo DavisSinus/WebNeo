@@ -1,5 +1,5 @@
 // WebNeo · Service Worker (app shell precache + runtime stale-while-revalidate cache)
-const VERSION = 'v1.8.52-beta4-settings-fixes';
+const VERSION = 'v1.8.53-beta4-update-check';
 const CACHE = 'webneo-shell-' + VERSION;
 const PRECACHE = [
   './',

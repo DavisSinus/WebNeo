@@ -4888,3 +4888,33 @@ md-outlined-select.qz-select { width: 176px; min-width: 176px; }
   .sheet-wrap.sheet-model-settings .sheet { border-radius: 30px; max-height: 86vh; }
   .sheet-wrap.sheet-model-settings .sheet-handle { display: none; }
 }
+
+/* ===== 检查更新（GitHub Releases） ===== */
+.about-up-ic { background: linear-gradient(160deg, #34d399, #0ea5e9); font-size: 16px; letter-spacing: .02em; }
+#aboutUpdate .about-row-desc { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.45; }
+#aboutUpdate.checking .about-row-trail .icon { animation: spin .9s linear infinite; }
+.update-dialog { display: grid; gap: 14px; }
+.update-dialog-hero {
+  display: flex; align-items: center; gap: 14px;
+  padding: 14px 16px; border-radius: 22px;
+  background: color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
+}
+.update-dialog-ic {
+  flex: none; width: 46px; height: 46px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary);
+}
+.update-dialog-ic .icon { width: 24px; height: 24px; }
+.update-dialog-head { min-width: 0; }
+.update-dialog-latest { font-size: 18px; font-weight: 800; line-height: 1.35; word-break: break-word; }
+.update-dialog-current { margin-top: 4px; font-size: 12.5px; line-height: 1.5; color: var(--md-sys-color-on-surface-variant); }
+.update-dialog-notes-title { font-size: 13px; font-weight: 700; color: var(--md-sys-color-on-surface-variant); }
+.update-dialog-notes {
+  margin: 0; padding: 14px 16px; max-height: 34vh; overflow: auto;
+  border-radius: 18px;
+  background: var(--md-sys-color-surface-container-lowest, #fff);
+  color: var(--md-sys-color-on-surface);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--md-sys-color-outline-variant) 45%, transparent);
+  font-family: inherit; font-size: 13.5px; line-height: 1.7;
+  white-space: pre-wrap; word-break: break-word;
+}

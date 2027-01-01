@@ -21,7 +21,7 @@ import {
 } from './editor.js';
 import { PreviewHost, buildPreviewHtml, buildStandaloneHtml, DEVICES, DEVICE_PROFILES, fitDevice, emptyPreviewHtml, phpPreviewTarget } from './preview.js';
 import { VisualEditor } from './visual.js';
-import { PluginHost, renderPluginsUI, openPluginDocs, closePluginDocs, openPluginEditor, openPluginSource, BUILTIN_PLUGINS } from './plugins.js';
+import { PluginHost, renderPluginsUI, openPluginDocs, closePluginDocs, openPluginSource, BUILTIN_PLUGINS } from './plugins.js';
 import { AIAssistant, chatCompletion } from './ai.js';
 import { buildWebAppZip, downloadWebApp, exportProjectJson, parseImportedFile } from './build.js';
 import { buildProjectApk, downloadApk } from './apk.js';
@@ -4136,6 +4136,9 @@ function initCreditsPage() {
    ========================================================================== */
 
 const GITHUB_REPO_URL = 'https://github.com/DavisSinus/WebNeo';
+const UPDATE_REPO_SLUG = 'DavisSinus/WebNeo';
+const UPDATE_API_URL = `https://api.github.com/repos/${UPDATE_REPO_SLUG}/releases?per_page=30`;
+const APP_VERSION = 'V1.0 Beta 4';
 const QQ_GROUP = '1082060575';
 const BILI_UID = '1352017929';
 const QQ_GROUP_SCHEME = `mqqapi://card/show_pslcard?src_type=internal&version=1&uin=${QQ_GROUP}&card_type=group&source=qrcode`;
@@ -4144,9 +4147,10 @@ function openAboutPage(returnTarget) {
   const page = $('aboutPage');
   if (!page) return;
   settingsReturnTarget = returnTarget && returnTarget !== undefined ? returnTarget : 'hub';
-  const ver = window.__webneoVersion || 'Beta 4';
+  const ver = window.__webneoVersion || APP_VERSION;
   const verEl = $('aboutVersion');
   if (verEl) verEl.textContent = `版本 ${ver}`;
+  if (!_lastAvailableRelease) updateAboutUpdateRow('idle');
   page.classList.add('open');
   page.setAttribute('aria-hidden', 'false');
   const scroller = page.querySelector('.about-scroll');
@@ -4201,6 +4205,173 @@ function openExternalUrl(url) {
     .catch(() => toast(url, { duration: 3600 }));
 }
 
+/* ==========================================================================
+   检查更新（以 GitHub Releases 为准）
+   ========================================================================== */
+
+let _updateCheckPromise = null;
+let _lastAvailableRelease = null;
+let _updateSheetHandle = null;
+
+/** 从版本字符串中提取数字序列：V1.0 Beta 4.0.1 Test 2 → [1, 0, 4, 0, 1, 2] */
+function versionParts(value) {
+  const matches = String(value || '').match(/\d+/g);
+  return matches ? matches.map((n) => parseInt(n, 10)) : [];
+}
+
+/** 逐段比较两个版本号；返回 1 表示 a 更新，-1 表示 b 更新，0 表示相同。 */
+function compareVersions(a, b) {
+  const pa = versionParts(a);
+  const pb = versionParts(b);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const x = pa[i] || 0;
+    const y = pb[i] || 0;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+}
+
+function releaseVersionLabel(release) {
+  return String((release && (release.name || release.tag_name)) || '').trim();
+}
+
+function updateAboutUpdateRow(state, latestName) {
+  const row = $('aboutUpdate');
+  const desc = $('aboutUpdateDesc');
+  const trail = $('aboutUpdateTrail');
+  if (!row || !desc) return;
+  row.classList.toggle('checking', state === 'checking');
+  if (state === 'checking') {
+    desc.textContent = `当前版本 ${APP_VERSION} · 正在检查 GitHub Releases…`;
+    if (trail) trail.innerHTML = icon('refresh');
+  } else if (state === 'available') {
+    desc.textContent = `当前版本 ${APP_VERSION} · 发现新版本 ${latestName || ''}`;
+    if (trail) trail.innerHTML = icon('chevron_right');
+  } else if (state === 'latest') {
+    desc.textContent = `当前版本 ${APP_VERSION} · 已是最新版本`;
+    if (trail) trail.innerHTML = icon('check_circle');
+  } else if (state === 'error') {
+    desc.textContent = `当前版本 ${APP_VERSION} · 检查失败，点击重试`;
+    if (trail) trail.innerHTML = icon('chevron_right');
+  } else {
+    desc.textContent = `当前版本 ${APP_VERSION} · 从 GitHub Releases 检查更新`;
+    if (trail) trail.innerHTML = icon('chevron_right');
+  }
+}
+
+async function fetchLatestRelease() {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10000);
+  try {
+    const res = await fetch(UPDATE_API_URL, {
+      headers: { Accept: 'application/vnd.github+json' },
+      cache: 'no-store',
+      signal: ctrl.signal,
+    });
+    if (!res.ok) {
+      if (res.status === 403 || res.status === 429) throw new Error('GitHub API 请求过于频繁，请稍后再试');
+      throw new Error(`GitHub API 返回 ${res.status}`);
+    }
+    const list = await res.json();
+    if (!Array.isArray(list)) throw new Error('GitHub Releases 数据格式异常');
+    const candidates = list.filter((r) => r && !r.draft && releaseVersionLabel(r));
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => {
+      const ta = new Date(a.published_at || a.created_at || 0).getTime() || 0;
+      const tb = new Date(b.published_at || b.created_at || 0).getTime() || 0;
+      if (ta !== tb) return tb - ta;
+      return (b.id || 0) - (a.id || 0);
+    });
+    return candidates[0];
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw new Error('请求超时');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function showUpdateDialog(release) {
+  if (_updateSheetHandle || !release) return;
+  const latestName = releaseVersionLabel(release) || '新版本';
+  const notes = String(release.body || '').trim();
+  const published = release.published_at ? new Date(release.published_at) : null;
+  const dateStr = published && !Number.isNaN(published.getTime())
+    ? `${published.getFullYear()}-${String(published.getMonth() + 1).padStart(2, '0')}-${String(published.getDate()).padStart(2, '0')}`
+    : '';
+  const releaseUrl = release.html_url || `${GITHUB_REPO_URL}/releases/latest`;
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  const apkAsset = assets.find((a) => a && /\.apk$/i.test(a.name || '') && a.browser_download_url);
+  const content = `
+    <div class="update-dialog">
+      <div class="update-dialog-hero">
+        <span class="update-dialog-ic">${icon('rocket_launch')}</span>
+        <div class="update-dialog-head">
+          <div class="update-dialog-latest">${esc(latestName)}</div>
+          <div class="update-dialog-current">当前版本 ${esc(APP_VERSION)}${dateStr ? ` · 发布于 ${esc(dateStr)}` : ''}</div>
+        </div>
+      </div>
+      <div class="update-dialog-notes-title">更新内容</div>
+      <pre class="update-dialog-notes">${esc(notes || '该版本没有填写更新说明。')}</pre>
+    </div>`;
+  const actions = [];
+  if (apkAsset) {
+    actions.push({ label: '下载 APK', icon: 'download', variant: 'filled', onClick: () => { openExternalUrl(apkAsset.browser_download_url); } });
+    actions.push({ label: '发布页', icon: 'open_in_new', variant: 'tonal', onClick: () => { openExternalUrl(releaseUrl); } });
+  } else {
+    actions.push({ label: '前往下载', icon: 'open_in_new', variant: 'filled', onClick: () => { openExternalUrl(releaseUrl); } });
+  }
+  actions.push({ label: '稍后再说', onClick: () => {} });
+  _updateSheetHandle = openSheet({
+    title: '发现新版本',
+    subtitle: `GitHub Releases · ${UPDATE_REPO_SLUG}`,
+    content,
+    actions,
+    className: 'sheet-update',
+    onClose: () => { _updateSheetHandle = null; },
+  });
+}
+
+async function checkForUpdates({ manual = false } = {}) {
+  if (manual) updateAboutUpdateRow('checking');
+  if (!_updateCheckPromise) {
+    _updateCheckPromise = (async () => {
+      try {
+        const release = await fetchLatestRelease();
+        if (!release) return { status: 'empty' };
+        const latestName = releaseVersionLabel(release);
+        return compareVersions(latestName, APP_VERSION) > 0
+          ? { status: 'update', release, latestName }
+          : { status: 'latest' };
+      } catch (error) {
+        return { status: 'error', error };
+      } finally {
+        _updateCheckPromise = null;
+      }
+    })();
+  }
+  const result = await _updateCheckPromise;
+  if (result.status === 'update') {
+    _lastAvailableRelease = result.release;
+    updateAboutUpdateRow('available', result.latestName);
+    showUpdateDialog(result.release);
+  } else if (result.status === 'latest') {
+    _lastAvailableRelease = null;
+    updateAboutUpdateRow('latest');
+    if (manual) toast(`已是最新版本（${APP_VERSION}）`, { type: 'success' });
+  } else if (result.status === 'empty') {
+    if (manual) toast('没有找到可用的 Release', { type: 'error' });
+  } else {
+    console.warn('[WebNeo] 检查更新失败:', result.error);
+    if (manual) {
+      updateAboutUpdateRow('error');
+      toast(`检查更新失败：${result.error?.message || '网络错误'}`, { type: 'error', duration: 3200 });
+    }
+  }
+  return result;
+}
+
 function initAboutPage() {
   const page = $('aboutPage');
   if (!page) return;
@@ -4214,6 +4385,11 @@ function initAboutPage() {
   if (biliTrail) biliTrail.innerHTML = icon('chevron_right');
   const ghTrail = $('aboutGithubTrail');
   if (ghTrail) ghTrail.innerHTML = icon('chevron_right');
+  updateAboutUpdateRow(_lastAvailableRelease ? 'available' : 'idle', releaseVersionLabel(_lastAvailableRelease));
+  $('aboutUpdate')?.addEventListener('click', () => {
+    if (_updateCheckPromise) return;
+    checkForUpdates({ manual: true }).catch(() => {});
+  });
   back?.addEventListener('click', closeAboutPage);
   $('aboutQQ')?.addEventListener('click', joinQQGroup);
   const storageRow = $('aboutStorage');
@@ -5715,7 +5891,7 @@ function openSettingsPage(section) {
       <div class="about-card">
         <div class="about-logo"><img src="icons/icon-192.png" alt="WebNeo" draggable="false"></div>
         <div class="about-name">WebNeo</div>
-        <div class="about-ver">版本 Beta 4 · 移动端网页开发 WebApp</div>
+        <div class="about-ver">版本 V1.0 Beta 4 · 移动端网页开发 WebApp</div>
         <button class="btn btn-tonal btn-sm" id="setAboutOpen" style="margin-top:12px">${icon('info')}打开关于页</button>
       </div>
     </section>
@@ -6709,7 +6885,6 @@ function decorateStaticIcons() {
   $('btnVisualMore') && ($('btnVisualMore').innerHTML = icon('more_vert'));
   $('btnVisualClose') && ($('btnVisualClose').innerHTML = icon('close'));
   $('btnPluginDocs').innerHTML = `${icon('school')}<span>开发手册</span>`;
-  $('btnPluginNew').innerHTML = `${icon('edit_note')}<span>编写插件</span>`;
   $('btnPluginInstall').innerHTML = `${icon('upload')}<span>从 .js 文件安装插件</span>`;
   $('editorEmptyIcon').innerHTML = icon('description');
   $('imageViewerClose') && ($('imageViewerClose').innerHTML = icon('close'));
@@ -6722,7 +6897,7 @@ function decorateStaticIcons() {
     mDrawerBtn: 'menu', mUndo: 'undo', mRedo: 'redo', mRun: 'play_arrow.fill', mSave: 'save', mMore: 'more_vert',
     mBackPreview: 'arrow_back', mPrevRefresh: 'refresh', mPrevMenu: 'more_vert',
     mBackVisual: 'arrow_back', mVisUndo: 'undo', mVisRedo: 'redo', mVisMore: 'more_vert',
-    mBackPlugins: 'arrow_back', mPluginDocs: 'school', mPluginNew: 'edit_note', pluginsBack: 'arrow_back',
+    mBackPlugins: 'arrow_back', mPluginDocs: 'school', pluginsBack: 'arrow_back',
     mdLocate: 'my_location', mdCollapse: 'unfold_less', mdExpand: 'unfold_more',
     mdAddFile: 'add', mdSave: 'save', mdExitIcon: 'logout', mFabNew: 'add',
     mSearchIcon: 'search', mSearchClear: 'close',
@@ -6794,7 +6969,6 @@ function bindEvents() {
   $('mVisRedo')?.addEventListener('click', () => visual?.redo());
   $('mVisMore')?.addEventListener('click', openVisualMoreSheet);
   $('mPluginDocs')?.addEventListener('click', openPluginDocs);
-  $('mPluginNew')?.addEventListener('click', () => openPluginEditor(pluginHost, () => { renderPlugins(); renderCodeToolbar(); }));
   $('mFabNew')?.addEventListener('click', openTemplateSheet);
   $('mSearchInput')?.addEventListener('input', (e) => { state.projectQuery = e.target.value; syncProjectSearchState(); renderProjects(); });
   $('mSearchClear')?.addEventListener('click', () => {
@@ -6978,7 +7152,6 @@ function bindEvents() {
 
   // Plugins
   $('btnPluginDocs').addEventListener('click', openPluginDocs);
-  $('btnPluginNew').addEventListener('click', () => openPluginEditor(pluginHost, () => { renderPlugins(); renderCodeToolbar(); }));
   $('btnPluginInstall').addEventListener('click', () => $('pluginFile').click());
   $('pluginFile').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
@@ -7266,6 +7439,9 @@ async function boot() {
   $('boot')?.classList.add('done');
   setTimeout(() => $('boot')?.remove(), 700);
 
+  // 打开应用后自动检查更新：发现新版本才弹窗；已是最新或检查失败保持静默
+  setTimeout(() => { checkForUpdates({ manual: false }).catch(() => {}); }, 1200);
+
   // Service worker for offline PWA (only meaningful over http/https, not inside a sandboxed preview)
   // Native shell already ships its assets locally; a service worker there would only risk serving
   // stale scripts after an app update (older builds did register one — drop it if present).
@@ -7311,7 +7487,7 @@ window.__webneoBack = function () {
 };
 window.__webneoFit = { open: openFitModal, close: closeFitModal, state: fitState, layout: layoutFitDevice };
 window.__webneoPreviewMenu = openPreviewMenu;
-window.__webneoVersion = 'Beta 4';
+window.__webneoVersion = APP_VERSION;
 if (Host.native) document.documentElement.dataset.platform = 'android';
 window.__webneoHostApi = Host;
 

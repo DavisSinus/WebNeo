@@ -211,7 +211,6 @@
         <span class="mbar-title">插件</span>
         <span class="flex-spacer"></span>
         <button class="mbtn" id="mPluginDocs" aria-label="开发手册" title="开发手册"></button>
-        <button class="mbtn" id="mPluginNew" aria-label="编写插件" title="编写插件"></button>
       </div>
     </header>
 
@@ -439,7 +438,6 @@
             <p class="tools-sub">用 JavaScript 扩展 WebNeo —— 命令、工具栏、预览注入、项目钩子与 AI 工具</p>
             <div class="plugins-head-actions">
               <button class="btn btn-tonal" id="btnPluginDocs"></button>
-              <button class="btn btn-filled" id="btnPluginNew"></button>
             </div>
           </div>
           <div class="section-row">
@@ -541,7 +539,7 @@
         <div class="about-hero">
           <img class="about-avatar" src="icons/icon-192.png" alt="WebNeo" draggable="false">
           <div class="about-app">WebNeo</div>
-          <div class="about-version" id="aboutVersion">版本 Beta 4</div>
+          <div class="about-version" id="aboutVersion">版本 V1.0 Beta 4</div>
         </div>
         <div class="about-note">
           <span class="about-note-ic" id="aboutNoteIc"></span>
@@ -551,6 +549,14 @@
           </div>
         </div>
         <div class="about-list">
+          <button type="button" class="about-row" id="aboutUpdate">
+            <span class="about-row-ic about-up-ic">UP</span>
+            <span class="about-row-text">
+              <span class="about-row-title">检查更新</span>
+              <span class="about-row-desc" id="aboutUpdateDesc">当前版本 V1.0 Beta 4 · 从 GitHub Releases 检查更新</span>
+            </span>
+            <span class="about-row-trail" id="aboutUpdateTrail"></span>
+          </button>
           <a class="about-row" id="aboutGithub" href="https://github.com/DavisSinus/WebNeo" target="_blank" rel="noopener noreferrer">
             <span class="about-row-ic about-gh-ic">GH</span>
             <span class="about-row-text">
@@ -845,6 +851,6 @@
     <div id="sheetLayer"></div>
   </div>
 
-  <script type="module" src="js/app.js?v=65"></script>
+  <script type="module" src="js/app.js?v=66"></script>
 </body>
 </html>
